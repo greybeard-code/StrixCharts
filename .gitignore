@@ -1,0 +1,19 @@
+# Downloaded market data and caches (never commit)
+data/
+*.zip
+*.parquet
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.tools/
+
+# Frontend build tooling (the built app in web/ IS committed)
+frontend/node_modules/
+frontend/.vite/
+
+# Misc
+*.log
+.DS_Store
+Thumbs.db

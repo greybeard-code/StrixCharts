@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./strix-mark.svg" />
+    <title>StrixCharts</title>
+    <script type="module" crossorigin src="./assets/index-D0Gb936u.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B7YEbHQ-.css">
+  </head>
+  <body>
+    <header class="toolbar">
+      <div class="brand" title="StrixCharts"><img class="brand-mark" src="./strix-mark.svg" alt="" /><span class="brand-name">StrixCharts</span></div>
+
+      <div class="group tb-data">
+        <label class="field">
+          <span class="opt-label">Symbol</span>
+          <select id="symbol" title="Symbol"></select>
+        </label>
+        <button id="local-btn" class="btn local-btn" title="Local data: show order flow from trade files on your own disk">+</button>
+        <label class="field date-field">
+          <span class="opt-label">From</span>
+          <button class="btn date-btn" data-for="start" title="First day (UTC)"></button>
+          <input id="start" type="date" class="date-native" tabindex="-1" />
+        </label>
+        <label class="field date-field">
+          <span>To</span>
+          <button class="btn date-btn" data-for="end" title="Last day (UTC)"></button>
+          <input id="end" type="date" class="date-native" tabindex="-1" />
+        </label>
+        <button id="load" class="btn primary">Load</button>
+      </div>
+
+      <div class="group tf-group tb-tf" id="timeframes"></div>
+
+      <div class="group tb-features">
+        <!-- Footprint -->
+        <div class="split">
+          <button id="fp-toggle" class="btn" title="Turn every candle into a footprint (bid x ask volume per price row)">Footprint</button>
+          <button class="btn caret" data-pop="fp-pop" title="Footprint settings">&#9662;</button>
+          <div id="fp-pop" class="popover hidden">
+            <div class="pop-title">Footprint</div>
+            <label class="row" title="Price height of each footprint row. Auto adapts to the zoom level.">
+              <span>Row size</span><select id="fp-row"></select>
+            </label>
+            <label class="row" title="Highlight when one side is this many times bigger than the other side, diagonally">
+              <span>Imbalance</span>
+              <select id="fp-imb">
+                <option value="1.5">150%</option>
+                <option value="2">200%</option>
+                <option value="3">300%</option>
+                <option value="4">400%</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Big trade bubbles -->
+        <div class="split">
+          <button id="bub-toggle" class="btn" title="Show big trades as bubbles">Big trades</button>
+          <button class="btn caret" data-pop="bub-pop" title="Big trade settings">&#9662;</button>
+          <div id="bub-pop" class="popover hidden">
+            <div class="pop-title">Big trades</div>
+            <div class="row">
+              <span>Filter</span>
+              <div class="seg" id="bub-mode">
+                <button class="btn" data-v="auto">Automatic</button>
+                <button class="btn" data-v="manual">Manual</button>
+              </div>
+            </div>
+            <div class="row" id="bub-auto-row">
+              <span>Strength</span>
+              <div class="seg" id="bub-strength">
+                <button class="btn" data-v="low" title="More bubbles: the biggest 0.05% of each day's orders">Low</button>
+                <button class="btn" data-v="medium" title="The biggest 0.01% of each day's orders">Medium</button>
+                <button class="btn" data-v="strong" title="Only the biggest: 0.005% of each day's orders">Strong</button>
+              </div>
+            </div>
+            <div class="row" id="bub-manual-row">
+              <span>Size</span>
+              <div class="pair">
+                <input id="bub-min" type="number" min="0" step="any" placeholder="min" title="Minimum order size" />
+                <span class="muted">to</span>
+                <input id="bub-max" type="number" min="0" step="any" placeholder="no max" title="Maximum order size (empty = no maximum)" />
+              </div>
+            </div>
+            <label class="row check"><input id="bub-text" type="checkbox" /> <span>Show size as text</span></label>
+            <div class="pop-note" id="bub-info"></div>
+            <div class="pop-note"><span class="dot filled"></span> one fill &nbsp; <span class="dot hollow"></span> several fills &nbsp; green = buyers, red = sellers</div>
+          </div>
+        </div>
+
+        <!-- Moving averages -->
+        <div class="split">
+          <button id="ma-toggle" class="btn" title="Moving averages of the close">MA</button>
+          <button class="btn caret" data-pop="ma-pop" title="Moving average settings">&#9662;</button>
+          <div id="ma-pop" class="popover hidden">
+            <div class="pop-title">Moving averages</div>
+            <div id="ma-rows" class="ma-rows"></div>
+            <div class="pop-note">Of the close, on the chart's timeframe. In a replay and live they only use what has
+              happened so far.</div>
+          </div>
+        </div>
+
+        <!-- VWAP -->
+        <div class="split">
+          <button id="vw-toggle" class="btn" title="Volume weighted average price with standard deviation bands">VWAP</button>
+          <button class="btn caret" data-pop="vw-pop" title="VWAP settings">&#9662;</button>
+          <div id="vw-pop" class="popover hidden">
+            <div class="pop-title">VWAP</div>
+            <div class="row">
+              <span>Type</span>
+              <div class="seg" id="vw-mode">
+                <button class="btn" data-v="session" title="Resets every day at 00:00 UTC">Session</button>
+                <button class="btn" data-v="rolling" title="The last N minutes, hours or days">Rolling</button>
+              </div>
+            </div>
+            <div class="row" id="vw-window-row">
+              <span>Last</span>
+              <div class="pair">
+                <input id="vw-n" type="number" min="1" step="1" />
+                <select id="vw-u">
+                  <option value="m">minutes</option>
+                  <option value="h">hours</option>
+                  <option value="d">days</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <span>Bands</span>
+              <div class="checks">
+                <label><input type="checkbox" data-band="1" /> &plusmn;1&sigma;</label>
+                <label><input type="checkbox" data-band="2" /> &plusmn;2&sigma;</label>
+                <label><input type="checkbox" data-band="3" /> &plusmn;3&sigma;</label>
+              </div>
+            </div>
+            <div class="pop-note" id="vw-info"></div>
+          </div>
+        </div>
+
+        <!-- Volume / delta profiles -->
+        <div class="split">
+          <button id="pf-toggle" class="btn" title="Volume and delta profiles">Profiles</button>
+          <button id="pf-draw" class="btn icon" title="Draw a custom profile: drag across the time range on the chart (Esc cancels)">&#9998;</button>
+          <button class="btn caret" data-pop="pf-pop" title="Profile settings">&#9662;</button>
+          <div id="pf-pop" class="popover hidden">
+            <div class="pop-title">Profiles</div>
+            <div class="row">
+              <span>Type</span>
+              <div class="seg" id="pf-type">
+                <button class="btn" data-v="vol" title="Total volume per price">Volume</button>
+                <button class="btn" data-v="ba" title="Sell (bid) and buy (ask) volume per price">Bid/Ask</button>
+                <button class="btn" data-v="delta" title="Buy minus sell volume per price">Delta</button>
+                <button class="btn" data-v="dv" title="Delta next to total volume">Delta+Vol</button>
+              </div>
+            </div>
+            <div class="row">
+              <span>Show</span>
+              <div class="checks" id="pf-periods">
+                <label title="One profile per UTC day"><input type="checkbox" data-period="day" /> Each day</label>
+                <label title="The candles on screen, at the right edge"><input type="checkbox" data-period="vis" /> Visible</label>
+              </div>
+            </div>
+            <div class="row">
+              <span>Custom</span>
+              <div class="pair">
+                <span id="pf-custom-count" class="muted"></span>
+                <button id="pf-draw2" class="btn small">Draw</button>
+                <button id="pf-undo" class="btn small" title="Remove the last custom profile">Remove last</button>
+                <button id="pf-clear" class="btn small" title="Remove all custom profiles">Clear</button>
+              </div>
+            </div>
+            <label class="row" title="Share of the volume around the POC that forms the value area">
+              <span>Value area</span>
+              <span class="pair"><input id="pf-va" type="number" min="30" max="99" step="1" /> <span class="muted">%</span></span>
+            </label>
+            <label class="row" title="Price height of each profile row. Auto adapts to the zoom level.">
+              <span>Row size</span><select id="pf-row"></select>
+            </label>
+            <label class="row check" title="A day's POC line continues to the right until price trades there again">
+              <input id="pf-naked" type="checkbox" /> <span>Extend untested POCs</span>
+            </label>
+            <div class="pop-note">
+              <span class="swatch poc"></span> POC &nbsp; <span class="swatch va"></span> VAH / VAL &nbsp; bright blue = value area
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="group pane-wrap tb-panes">
+        <div class="group tf-group" id="pane-toggles" title="Show or hide indicator panes"></div>
+        <div id="cvd-pop" class="popover hidden">
+          <div class="pop-title">CVD (cumulative volume delta)</div>
+          <div class="row">
+            <span>Starts at zero</span>
+            <div class="seg" id="cvd-mode">
+              <button class="btn" data-v="none" title="One running total over the whole loaded range">From range start</button>
+              <button class="btn" data-v="day" title="Back to zero at 00:00 UTC every day">Reset daily</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="group tf-group mode-switch tb-mode" id="mode-switch" title="History, replay or live">
+        <button class="btn" data-mode="history" title="History: the days you loaded">History</button>
+        <button class="btn" data-mode="replay" title="Replay: play a day back as it happened">Replay</button>
+        <button class="btn" data-mode="live" title="Live data from Binance, trade by trade"><span class="lv-dot"></span>Live</button>
+      </div>
+      <!-- (the buttons before m20: kept, hidden, for the same routes) -->
+      <button id="rp-toggle" class="btn hidden" title="Bar replay: play a day back as it happened">Replay</button>
+      <button id="lv-toggle" class="btn hidden" title="Live data from Binance, trade by trade"><span class="lv-dot"></span>Live</button>
+      <button id="dom-toggle" class="btn live-only" title="Order book ladder (DOM), live mode only">DOM</button>
+      <div class="split live-only" id="hm-split">
+        <button id="hm-toggle" class="btn" title="Liquidity heatmap (beta), live mode only">Heatmap<span class="beta"> (beta)</span></button>
+        <button class="btn caret" data-pop="hm-pop" title="Heatmap settings">&#9662;</button>
+        <div id="hm-pop" class="popover hidden">
+          <div class="pop-title">Liquidity heatmap (beta)</div>
+          <label class="hm-row" title="How bright smaller resting orders are. Higher shows more of the book.">
+            <span>Liquidity contrast</span><input id="hm-lc" type="range" min="0" max="100" step="1" /><b id="hm-lc-v"></b></label>
+          <label class="hm-row" title="How soon the biggest resting orders reach full brightness. Higher makes more levels stand out as walls.">
+            <span>Top contrast</span><input id="hm-tc" type="range" min="0" max="100" step="1" /><b id="hm-tc-v"></b></label>
+          <div class="pop-note">Resting orders behind the candles, from the live order book: brighter = more size waiting at that price.
+            It only covers the time since live started (Binance has no free order book history), and is kept in memory
+            with a fixed limit, so older time gets coarser. <span id="hm-info"></span></div>
+        </div>
+      </div>
+
+      <div class="spacer"></div>
+      <div class="split settings">
+        <button class="btn caret settings-btn" data-pop="settings-pop" title="Settings">&#9881;&#xFE0E;</button>
+        <div id="settings-pop" class="popover hidden">
+          <div class="pop-title">Settings</div>
+          <div class="row"><span>Text size</span><select id="text-size" title="Size of all text in the app (saved in this browser)"></select></div>
+          <div class="row"><span>Time zone</span><select id="time-zone" title="The time zone the chart shows times in (saved in this browser). Days, daily VWAP and daily profiles still start at 00:00 UTC."></select></div>
+          <div class="pop-note">Saved in this browser.</div>
+        </div>
+      </div>
+      <!-- narrow windows: the toolbar in two tidy rows (this break), on small screens the second row folds away -->
+      <button id="tb-more" class="btn tb-more" title="Show or hide timeframes, features and panes" aria-expanded="false">&#9776;&#xFE0E;</button>
+      <div class="tb-break" aria-hidden="true"></div>
+    </header>
+
+    <div id="live-bar" class="replay-bar live-bar hidden">
+      <span id="lv-state" class="lv-state"><span class="lv-dot"></span><span id="lv-state-text">Connecting</span></span>
+      <span id="lv-delay" class="muted" title="Time from Binance sending a trade until it reached this computer"></span>
+      <span id="lv-clock" class="rp-clock" title="Binance's clock, in the time zone chosen in the settings"></span>
+      <span class="sep"></span>
+      <label class="field" title="How many days before today to show (they load from the archives)"><span>Days back</span>
+        <select id="lv-days"></select></label>
+      <span class="sep"></span>
+      <span id="lv-fill-group" class="lv-fill-group">
+      <label class="field" title="How far back footprints, big trades and profiles are filled in trade by trade. Older time shows 1-minute candles only."><span>Fill last</span>
+        <select id="lv-fill">
+          <option value="1">1 hour</option><option value="2">2 hours</option><option value="4">4 hours</option>
+          <option value="8">8 hours</option><option value="12">12 hours</option><option value="24">24 hours</option>
+          <option value="all">whole gap</option>
+        </select></label>
+      <span id="lv-fill-info" class="lv-fill-info" tabindex="0" title="">
+        <span class="lv-progress"><span id="lv-progress-bar"></span></span>
+        <span id="lv-fill-text" class="lv-fill-text"></span>
+        <i id="lv-stripes" class="lv-swatch hidden"></i>
+        <span id="lv-panel" class="popover lv-panel hidden">
+          <span class="lv-panel-title">Filling footprints, big trades and profiles from Binance</span>
+          <span class="lv-panel-grid" id="lv-panel-grid"></span>
+          <span class="pop-note"><i class="lv-swatch"></i> Striped on the chart: only 1-minute candles so far. Footprints, big trades,
+            profiles, VWAP bands and CVD wicks are incomplete there until it is filled in. Newest hours come first.</span>
+        </span>
+      </span>
+      </span>
+      <span id="lv-complete" class="lv-complete hidden" role="img" aria-label="All data loaded"
+        title="All data loaded: every trade since the newest archive is here, so footprints, big trades, profiles and VWAP are complete."><svg viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.6 8.3l2.3 2.3 4.5-4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="spacer"></span>
+      <span id="lv-notice" class="lv-notice"></span>
+      <button id="lv-exit" class="btn">Exit live</button>
+    </div>
+
+    <div id="replay-bar" class="replay-bar hidden">
+      <button id="rp-reset" class="btn" title="Back to the start point">&#9198;&#xFE0E;</button>
+      <button id="rp-play" class="btn primary" title="Play / pause (Space)">&#9654;&#xFE0E; Play</button>
+      <button id="rp-step" class="btn" title="One candle forward (Right arrow)">&#9197;&#xFE0E; Candle</button>
+      <label class="field" title="Times real time; can be changed while it plays"><span>Speed</span><select id="rp-speed"></select></label>
+      <span class="sep"></span>
+      <label class="field" title="Replay start, for example 10 Oct 2025 21:00:00 (in the time zone chosen in the settings)"><span id="rp-start-label">Start (UTC)</span><input id="rp-start" class="rp-start" type="text" spellcheck="false" autocomplete="off" /></label>
+      <button id="rp-go" class="btn">Start here</button>
+      <button id="rp-pick" class="btn" title="Then click a candle: the replay starts at its open">Pick a candle</button>
+      <span class="spacer"></span>
+      <span id="rp-clock" class="rp-clock"></span>
+      <button id="rp-live" class="btn live-go hidden" title="The replay has reached the present: continue live">&#9679; Go live</button>
+      <button id="rp-exit" class="btn">Exit replay</button>
+    </div>
+
+    <div class="work">
+    <main class="chart-wrap">
+      <div id="chart"></div>
+      <button id="auto-scale" class="auto-scale active hidden">Auto</button>
+      <div class="draw-bar" id="draw-bar">
+        <button class="btn icon draw-fold" id="draw-fold" title="Drawing tools"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.8 2.7l2.5 2.5L5.6 12.9 2.5 13.5l.6-3.1z"/><path d="M9.3 4.2l2.5 2.5"/></svg></button>
+        <button class="btn icon" data-tool="select" title="Pointer: select, move and reshape drawings (Esc)"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 2l8 6-3.5.8L10.5 13 9 13.8 7 9.6 4 12z" fill="currentColor" stroke="none"/></svg></button>
+        <button class="btn icon" data-tool="trend" title="Trend line: two clicks, or drag"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 13L13 3"/><circle cx="3" cy="13" r="1.3" fill="currentColor"/><circle cx="13" cy="3" r="1.3" fill="currentColor"/></svg></button>
+        <button class="btn icon" data-tool="hline" title="Horizontal line: one click"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 8h13"/></svg></button>
+        <button class="btn icon" data-tool="hray" title="Horizontal ray: one click (runs to the right)"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 8h10.5"/><circle cx="3.5" cy="8" r="1.6" fill="currentColor"/></svg></button>
+        <button class="btn icon" data-tool="rect" title="Rectangle: two clicks, or drag"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2.5" y="4" width="11" height="8" rx="1"/></svg></button>
+        <button class="btn icon" data-tool="measure" title="Measure: two clicks, or drag. Price, %, ticks, candles, time, volume and delta between two points"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11.5L11.5 2 14 4.5 4.5 14z"/><path d="M5 8.5l1.3 1.3M7 6.5l1.3 1.3M9 4.5l1.3 1.3"/></svg></button>
+        <button class="btn icon" data-tool="long" title="Long position: click at the entry, then drag the target, stop and right edge"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke-width="1.5" stroke-linecap="round"><rect x="2.5" y="2" width="11" height="6.5" rx="1" fill="#26a69a" fill-opacity=".45" stroke="#26a69a"/><rect x="2.5" y="8.5" width="11" height="4" rx="1" fill="#ef5350" fill-opacity=".3" stroke="#ef5350"/></svg></button>
+        <button class="btn icon" data-tool="short" title="Short position: click at the entry, then drag the target, stop and right edge"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke-width="1.5" stroke-linecap="round"><rect x="2.5" y="3.5" width="11" height="4" rx="1" fill="#ef5350" fill-opacity=".3" stroke="#ef5350"/><rect x="2.5" y="7.5" width="11" height="6.5" rx="1" fill="#26a69a" fill-opacity=".45" stroke="#26a69a"/></svg></button>
+        <button class="btn icon" data-tool="text" title="Text note: click, type, Enter"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 3.5h9M8 3.5v9.5"/></svg></button>
+        <span class="draw-sep"></span>
+        <button class="btn icon" id="draw-magnet" title="Magnet: snap to candle open, high, low and close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 3v5a4 4 0 008 0V3M4 5.5h2.5M9.5 5.5H12"/></svg></button>
+        <button class="btn icon" id="draw-clear" title="Clear all drawings of this symbol"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9"/></svg></button>
+        <button class="btn small hidden" id="draw-undo" title="Bring the cleared drawings back">Undo</button>
+      </div>
+      <div id="legend" class="legend"></div>
+      <button id="lv-latest" class="btn lv-latest hidden" title="Back to the newest candle">Latest &#8677;</button>
+      <div id="welcome" class="welcome">
+        <div class="welcome-card">
+          <div class="welcome-head">
+            <img class="welcome-owl" src="./owl-192.png" width="96" height="96" alt="StrixCharts owl" />
+            <div>
+              <div class="welcome-title">StrixCharts</div>
+              <div class="welcome-tag">Free order flow charts: Binance USDT-M futures (history, replay, live), and any market from your own trade files (history and replay).</div>
+              <a class="yt-link" href="https://www.youtube.com/@strix.systems" target="_blank" rel="noopener">&#9654;&#xFE0E; YouTube: @strix.systems</a>
+            </div>
+          </div>
+          <p>Pick a symbol and a day in <b>From</b> and <b>To</b> (for example 10 Oct 2025), then press <b>Load</b>.
+            The first time, a Binance day is downloaded from Binance's free archive: a few seconds to a minute.</p>
+          <p>Or press <b>Live</b> to follow the market right now, with the <b>DOM</b> order book.</p>
+          <p>Have your own trade files (futures, for example)? The <b>+</b> button next to Symbol adds them as local data.</p>
+          <p class="welcome-small">Scroll to zoom, drag to move. Times are UTC unless you choose another time zone in the settings (the gear button).</p>
+        </div>
+      </div>
+      <div id="overlay" class="overlay hidden">
+        <div class="overlay-card">
+          <div id="overlay-text">Loading...</div>
+          <div class="progress"><div id="overlay-bar"></div></div>
+          <button id="overlay-cancel" class="btn hidden">Cancel</button>
+        </div>
+      </div>
+    </main>
+    <aside id="dom" class="dom hidden">
+      <div class="dom-head">
+        <span class="dom-title">Order book</span>
+        <label class="field" title="Price grouping: one row per this much price"><select id="dom-group"></select></label>
+        <label class="field" title="Sells / Buys: traded at market at each price during the last..."><select id="dom-window">
+          <option value="60">1 min</option><option value="300">5 min</option><option value="900">15 min</option><option value="3600">1 hour</option>
+        </select></label>
+        <button class="btn small dom-centre" title="Centre on the price again (C)">Centre</button>
+        <button id="dom-close" class="btn small" title="Hide the ladder">&#10005;</button>
+      </div>
+      <div class="dom-body"><canvas></canvas><div class="dom-note hidden"></div></div>
+    </aside>
+    </div>
+
+    <div id="local-dlg" class="modal hidden" tabindex="-1">
+      <div class="overlay-card local-card">
+        <div class="local-head"><b>Local data</b><button id="local-close" class="btn small" title="Close">&#10005;</button></div>
+        <div class="pop-note">Show order flow from trade files on your own disk, in history and replay (no live mode).
+          The files must be <b>.csv</b> or <b>.csv.gz</b> with a time, price, size and who was the aggressor (buy or sell) for every trade.
+          Databento trades files work as they are. <a class="foot-link" href="./help#your-own-data" target="_blank" rel="noopener">See the file format</a>.</div>
+        <div id="local-list" class="local-list"></div>
+        <div class="local-form">
+          <label><span>Folder with the files</span><input id="local-folder" type="text" spellcheck="false" placeholder="D:\Data\NQ\trades" /></label>
+          <label><span>Name</span><input id="local-name" type="text" maxlength="20" spellcheck="false" placeholder="NQ" /></label>
+          <label title="The smallest price step of the market, for example 0.25 for NQ"><span>Tick size</span><input id="local-tick" type="text" placeholder="0.25" /></label>
+          <label title="Money per 1.00 of price for one contract (NQ: 20, MNQ: 2, ES: 50). Used by the long / short position tool. 1 if you do not need it."><span>Value of 1 point</span><input id="local-pv" type="text" value="1" /></label>
+          <label title="The time zone the times in your files are written in, for example UTC or America/New_York. Times that say their own zone (a Z or +02:00 at the end) are read as they are."><span>Source time zone</span><input id="local-tz" type="text" value="UTC" spellcheck="false" /></label>
+        </div>
+        <div id="local-preview" class="pop-note local-preview"></div>
+        <div class="local-actions">
+          <button id="local-check" class="btn">Check folder</button>
+          <button id="local-save" class="btn primary">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <footer class="statusbar">
+      <span id="status" class="status"></span>
+      <span class="spacer"></span>
+      <span id="source" class="foot-source">Historical · Binance USDT-M futures (data.binance.vision)</span>
+      <span class="foot-sep foot-source-sep">·</span>
+      <span id="tz-note" class="foot-utc">Times in UTC</span>
+      <span class="foot-sep foot-utc">·</span>
+      <a class="foot-link" href="./help" target="_blank" rel="noopener" title="How to use StrixCharts (opens the README)">Help</a>
+      <a class="foot-link yt-link" href="https://www.youtube.com/@strix.systems" target="_blank" rel="noopener" title="StrixCharts on YouTube">&#9654;&#xFE0E; YouTube</a>
+      <span class="foot-brand"><img src="./strix-mark.svg" alt="" />StrixCharts <span id="version"></span></span>
+    </footer>
+
+  </body>
+</html>

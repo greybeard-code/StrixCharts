@@ -1,0 +1,6 @@
+fastapi==0.165.0
+uvicorn==0.54.0
+polars==2.1.0
+httpx==0.28.1
+truststore==0.10.4
+websockets==15.0.1
