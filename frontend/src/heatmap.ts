@@ -1,5 +1,6 @@
 /**
- * Liquidity heatmap (live only): the resting orders of the live order book over time, drawn behind the candles.
+ * Liquidity heatmap: the resting orders of the live order book over time (or of a replay's book, as the replay plays),
+ * drawn behind the candles.
  * Brighter = more size waiting at that price.
  *
  * Binance has no free order book history, so it only covers the time since live started. It is kept in memory with
@@ -44,6 +45,12 @@ export class Heatmap {
   private prim: HeatPrimitive;
   /** time (UTC s) the heatmap starts at (live start, or the moment it was switched on) */
   since: number | null = null;
+  /** what `since` is called in the note on the chart */
+  origin = "live start";
+  /** a replay pushes its own time (`push`); nothing is sampled on a timer */
+  private manual = false;
+  /** a column also covers this many seconds after it when no newer one follows (a replay jumping ahead of its columns) */
+  private hold = 0;
 
   // drawing cache
   private canvas = document.createElement("canvas");
@@ -56,14 +63,24 @@ export class Heatmap {
 
   reattach() { try { this.chart.panes()[0].attachPrimitive(this.prim); } catch { /* attached */ } }
 
-  /** Follow a live order book (bucket = row height in prices; dp = the book's price decimals). Same book: nothing. */
-  attach(book: OrderBook, bucket: number, dp: number) {
+  /** Follow an order book (bucket = row height in prices; dp = the book's price decimals). Same book: nothing.
+   * replay: the caller says when time moved (`push`) instead of a timer sampling it. */
+  attach(book: OrderBook, bucket: number, dp: number, replay = false) {
     if (this.book === book) return;
     this.detach();
     this.book = book;
+    this.manual = replay;
+    this.hold = replay ? 20 : 0;
+    this.origin = replay ? "replay start" : "live start";
     this.unit = 10 ** dp;
     this.bucket = Math.max(1, Math.round(bucket * this.unit));
-    this.timer = window.setInterval(() => this.sample(), SAMPLE_MS);
+    if (!replay) this.timer = window.setInterval(() => this.sample(), SAMPLE_MS);
+  }
+
+  /** A replay: the book as it stood at the end of second t (UTC s) goes into that second's column. */
+  push(b: OrderBook, t: number) {
+    if (!this.manual || !this.book || !b.valid) return;
+    this.take(b, t);
   }
 
   /** Stop and forget everything (another symbol, live ended). */
@@ -89,12 +106,22 @@ export class Heatmap {
   private sample() {
     const b = this.book;
     if (!b || !b.valid || !b.time) return;
+    this.take(b, b.time / 1000);
+  }
+
+  private take(b: OrderBook, now: number) {
     const bid = b.bestBid(), ask = b.bestAsk();
     if (!Number.isFinite(bid) || !Number.isFinite(ask)) return;
-    const now = b.time / 1000;
     let slot = Math.floor(now / this.period) * this.period;
-    let c = this.cols[this.cols.length - 1];
-    if (c && slot < c.t) return; // (Binance's clock never goes back; just in case)
+    let c: Col | undefined = this.cols[this.cols.length - 1];
+    if (c && slot < c.t) {
+      if (!this.manual) return; // (Binance's clock never goes back; just in case)
+      // the replay went back: start over from here
+      for (const x of this.cols) this.pool.push(x.d);
+      this.cols = []; this.period = 1; this.since = null; this.version++;
+      slot = Math.floor(now);
+      c = undefined;
+    }
     if (!c || c.t !== slot) {
       if (this.cols.length >= COLS) {
         this.merge();
@@ -151,10 +178,10 @@ export class Heatmap {
   private colAt(t: number): number {
     const c = this.cols, n = c.length;
     if (!n || t < c[0].t) return -1;
-    if (t >= c[n - 1].t) return n - 1;
+    if (t >= c[n - 1].t) return !this.manual || t < c[n - 1].t + Math.max(this.period, this.hold) ? n - 1 : -1; // (a replay has no "now" to the right)
     let lo = 0, hi = n - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (c[m].t <= t) lo = m; else hi = m - 1; }
-    return t < c[lo].t + this.period ? lo : -1;
+    return t < c[lo].t + Math.max(this.period, this.hold) ? lo : -1;
   }
 
   draw(target: CanvasRenderingTarget2D) {
@@ -171,7 +198,7 @@ export class Heatmap {
       ctx.save();
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(this.canvas, 0, 0, W, H, 0, 0, W * CELL * hr, H * CELL * vr);
-      // where it starts: it only covers the time since live started
+      // where it starts: it only covers the time since live (or the replay) started
       const sx = this.since !== null ? h.x(this.since) : null;
       if (sx !== null && sx > 2 && sx < mw - 2) {
         const x = Math.round(sx * hr);
@@ -182,7 +209,7 @@ export class Heatmap {
         ctx.textBaseline = "bottom";
         ctx.fillStyle = "rgba(139,148,158,0.9)";
         const hhmm = new Date(this.since! * 1000).toISOString().slice(11, 16);
-        const right = `heatmap from ${hhmm} UTC (live start) →`, left = `← no heatmap before ${hhmm} UTC (live start)`;
+        const right = `heatmap from ${hhmm} UTC (${this.origin}) →`, left = `← no heatmap before ${hhmm} UTC (${this.origin})`;
         const y = bitmapSize.height - Math.round(6 * vr);
         if (x + Math.round(5 * hr) + ctx.measureText(right).width < bitmapSize.width - Math.round(4 * hr)) {
           ctx.fillText(right, x + Math.round(5 * hr), y);

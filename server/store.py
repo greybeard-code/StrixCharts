@@ -132,7 +132,8 @@ def trade_parts(trades: pl.DataFrame, dp: int, dq: int):
 
 def build_day(symbol: str, day: str, trades: pl.DataFrame, extra: dict | None = None) -> dict:
     """trades: time-sorted columns ts (ms), price, qty, buyer_maker. Writes the day folder, returns meta.
-    extra: more fields for meta.json (local data: which source files the day was built from)."""
+    extra: more fields for meta.json, stored as it is (local data: which source files the day was built from;
+    futures files: known gaps)."""
     if trades.height == 0:
         raise StoreError(f"No trades for {symbol} {day}")
     dp, dq = _decimals(trades["price"]), _decimals(trades["qty"])
@@ -187,6 +188,33 @@ def build_day(symbol: str, day: str, trades: pl.DataFrame, extra: dict | None = 
         "big_orders": big.height,
         "bytes": {f.name: f.stat().st_size for f in tmp.iterdir()},
         **(extra or {}),
+    }
+    (tmp / "meta.json").write_text(json.dumps(meta, indent=2))
+    shutil.rmtree(out, ignore_errors=True)
+    tmp.rename(out)
+    return meta
+
+
+def build_empty_day(symbol: str, day: str, dp: int, dq: int, extra: dict | None = None) -> dict:
+    """A day with no trades at all (weekend, holiday, a hole in the source): complete, with empty files."""
+    out = day_dir(symbol, day)
+    tmp = out.with_name(out.name + ".part")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    i64, u32 = pl.Int64, pl.UInt32
+    schemas = {
+        "seconds": {"ts": i64, "o": i64, "h": i64, "l": i64, "c": i64, "bv": i64, "sv": i64, "n": u32,
+                    "dhi": i64, "dlo": i64, "no": u32},
+        "grid": {"ts": i64, "p": i64, "b": i64, "s": i64, "n": u32},
+        "big": {"ts": i64, "sell": pl.Boolean, "q": i64, "n": u32, "vwap": pl.Float64, "pmin": i64, "pmax": i64},
+    }
+    for name, schema in schemas.items():
+        pl.DataFrame(schema=schema).write_parquet(tmp / f"{name}.parquet")
+    meta = {
+        "format": FORMAT_VERSION, "symbol": symbol, "day": day, "price_decimals": dp, "qty_decimals": dq,
+        "trades": 0, "orders": 0, "buy_units": 0, "sell_units": 0, "first_ts_ms": None, "last_ts_ms": None,
+        "big_top_pct": BIG_ORDER_TOP_PCT, "big_threshold_qty": 0, "big_orders": 0, "empty": True,
+        "bytes": {f.name: f.stat().st_size for f in tmp.iterdir()}, **(extra or {}),
     }
     (tmp / "meta.json").write_text(json.dumps(meta, indent=2))
     shutil.rmtree(out, ignore_errors=True)

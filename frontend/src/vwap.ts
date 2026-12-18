@@ -3,6 +3,7 @@
  * Session = resets at 00:00 UTC; rolling = the last N minutes / hours / days.
  * Values come from the server (exact, from every traded price), one point per candle close.
  */
+import { dayKey } from "./session";
 import {
   LineSeries, LineStyle,
   type IChartApi, type ISeriesApi, type LineData, type Time, type UTCTimestamp, type WhitespaceData,
@@ -109,7 +110,7 @@ export class VwapLayer {
       if (v === null) { out.push({ time }); continue; }
       // last point of a session: a segment takes the colour of its starting point, so making this
       // point transparent hides the jump to the next day's VWAP
-      const lastOfDay = session && i + 1 < d.t.length && Math.floor(d.t[i] / 86400) !== Math.floor(d.t[i + 1] / 86400);
+      const lastOfDay = session && i + 1 < d.t.length && dayKey(d.t[i]) !== dayKey(d.t[i + 1]);
       out.push(lastOfDay ? { time, value: v, color: "rgba(0,0,0,0)" } : { time, value: v });
     }
     return out;
