@@ -33,14 +33,39 @@ LIVE_ARCHIVE_CHECK_S = int(os.environ.get("ORDERFLOW_ARCHIVE_CHECK_S", "600"))
 LIVE_CLOCK_SYNC_S = int(os.environ.get("ORDERFLOW_CLOCK_SYNC_S", "300"))
 LIVE_TRADES_DAYS = 2             # Binance only hands out single trades for the last 2 days
 
-# Binance symbols. tick = exchange price tick size.
+
+def _futures_root() -> Path | None:
+    """Folder with your own futures tick Parquet files (see repo.py for the layout). Never written to.
+    STRIX_DATA_ROOT, else BACKTESTER_DATA_ROOT, else the first line of data_root.txt next to Start.bat."""
+    for name in ("STRIX_DATA_ROOT", "BACKTESTER_DATA_ROOT"):
+        v = os.environ.get(name, "").strip()
+        if v:
+            return Path(v).expanduser()
+    f = ROOT / "data_root.txt"
+    if f.exists():
+        lines = f.read_text(encoding="utf-8").strip().splitlines()
+        if lines and lines[0].strip():
+            return Path(lines[0].strip()).expanduser()
+    return None
+
+
+FUTURES_ROOT = _futures_root()
+
+# Binance symbols. tick = exchange price tick size. source: "binance" (archive + live), "futures" (your own tick
+# Parquet files, see repo.py) or "local" (your own trade files, see local.py).
+# point_value = money per 1.00 of price for one contract / coin.
 SYMBOLS = {
-    "BTCUSDT": {"tick": 0.1, "precision": 1, "source": "binance", "point_value": 1},
-    "ETHUSDT": {"tick": 0.01, "precision": 2, "source": "binance", "point_value": 1},
-    "SOLUSDT": {"tick": 0.01, "precision": 2, "source": "binance", "point_value": 1},
+    "BTCUSDT": {"tick": 0.1, "precision": 1, "source": "binance", "unit": "BTC", "point_value": 1},
+    "ETHUSDT": {"tick": 0.01, "precision": 2, "source": "binance", "unit": "ETH", "point_value": 1},
+    "SOLUSDT": {"tick": 0.01, "precision": 2, "source": "binance", "unit": "SOL", "point_value": 1},
 }
+if FUTURES_ROOT is not None and FUTURES_ROOT.is_dir():
+    # E-mini and Micro E-mini Nasdaq-100: 0.25 index points per tick, volume in whole contracts
+    for _sym, _pv in (("NQ", 20), ("MNQ", 2)):
+        SYMBOLS[_sym] = {"tick": 0.25, "precision": 2, "source": "futures", "unit": "contracts", "session": "et18",
+                         "point_value": _pv}
 # Symbols from trade files on your own disk are added to this at start and by the app's "Local data" dialog
-# (source "local", see local.py). point_value = money per 1.00 of price for one contract / coin.
+# (source "local", see local.py).
 
 # Timeframes in seconds. Candles are built directly from trades, so sub-minute works too.
 TIMEFRAMES = {

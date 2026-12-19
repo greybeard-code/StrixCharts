@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import archive, bars, live, local, store
+from . import after, archive, bars, l2, live, local, marks, repo, store
 from .config import DATA_DIR, MAX_DAYS, ROOT, SYMBOLS, TEST_HOOKS, TIMEFRAMES, VERSION, WEB_DIR
 
 app = FastAPI(title="StrixCharts")
@@ -38,7 +38,14 @@ def _validate(symbol: str, start: date, end: date) -> None:
         raise HTTPException(400, "End date is before start date")
     if (end - start).days + 1 > MAX_DAYS:
         raise HTTPException(400, f"Please choose at most {MAX_DAYS} days")
-    if end >= datetime.now(timezone.utc).date() and not local.is_local(symbol):
+    if SYMBOLS[symbol].get("source") == "futures":
+        try:
+            first, last = repo.available(symbol)
+        except repo.RepoError as e:
+            raise HTTPException(409, str(e))
+        if start.isoformat() < first or end.isoformat() > last:
+            raise HTTPException(400, f"{symbol} data in your folder covers {first} to {last}")
+    elif end >= datetime.now(timezone.utc).date() and not local.is_local(symbol):
         raise HTTPException(400, "Archives only exist for completed days (up to yesterday, UTC)")
 
 
@@ -101,7 +108,16 @@ def job_status(job_id: str):
 # ---------------------------------------------------------------- data
 @app.get("/api/symbols")
 def symbols():
-    return {"symbols": local.symbols_view(), "timeframes": list(TIMEFRAMES), "version": VERSION}
+    out = {}
+    for name, info in local.symbols_view().items():
+        out[name] = {**info, "live": info.get("source") == "binance"}
+        if info.get("source") == "futures":
+            out[name]["book"] = repo.has_book(name)  # order book (depth) files: the DOM in a replay
+            try:
+                out[name]["first_day"], out[name]["last_day"] = repo.available(name)
+            except repo.RepoError:
+                pass
+    return {"symbols": out, "timeframes": list(TIMEFRAMES), "version": VERSION}
 
 
 @app.get("/api/candles")
@@ -115,6 +131,15 @@ def get_candles(symbol: str, start: date, end: date, tf: str = "1m", cvd: str = 
         return JSONResponse(bars.candles(symbol, start, end, TIMEFRAMES[tf], cvd))
     except FileNotFoundError as e:
         raise HTTPException(409, str(e))
+
+
+@app.get("/api/marks")
+def get_marks(symbol: str, start: date, end: date):
+    """Silences and contract steps found in the data of a futures range (empty for other symbols)."""
+    _validate(symbol, start, end)
+    if SYMBOLS[symbol].get("source") != "futures":
+        return {"gaps": [], "rolls": []}
+    return JSONResponse(marks.for_range(symbol, start.isoformat(), end.isoformat()))
 
 
 @app.get("/api/footprint")
@@ -188,7 +213,7 @@ def feed_info(symbol: str, start: date, end: date):
     except FileNotFoundError as e:
         raise HTTPException(409, str(e))
     out = {"dp": dp, "dq": dq, "strengths": bars.BUBBLE_STRENGTHS, "floor_pct": store.BIG_ORDER_TOP_PCT}
-    if local.is_local(symbol):  # (sessions with nights and weekends between them: the replay jumps over the gaps)
+    if SYMBOLS[symbol].get("source") != "binance":  # (sessions with nights and weekends between them: the replay jumps over the gaps)
         out["spans"] = bars.spans(symbol, start, end)
     return out
 
@@ -224,11 +249,63 @@ class FillRequest(BaseModel):
     hours: float | None = None   # None = the whole gap
 
 
+# ---------------------------------------------------------------- order book of a replay (futures with depth files)
+class BookRequest(BaseModel):
+    symbol: str
+    day: date
+
+
+def _book_symbol(symbol: str) -> None:
+    if SYMBOLS.get(symbol, {}).get("source") != "futures" or not repo.has_book(symbol):
+        raise HTTPException(400, f"{symbol} has no order book files")
+
+
+@app.post("/api/book/prepare")
+def book_prepare(req: BookRequest):
+    """Build what the order book of one UTC day needs (a few seconds to a minute per day the first time). Progress: /api/jobs/<id>."""
+    _book_symbol(req.symbol)
+    day = req.day.isoformat()
+    job_id = uuid.uuid4().hex[:12]
+    _jobs[job_id] = {"id": job_id, "state": "running", "message": "Starting...", "days": 1, "day_index": 0, "day_progress": None}
+    if l2.day_ready(req.symbol, day):
+        _jobs[job_id].update(state="done", message="Ready (cached)", day_index=1)
+        return _jobs[job_id]
+
+    def run():
+        job = _jobs[job_id]
+
+        def progress(msg: str, frac: float | None):
+            job["message"], job["day_progress"] = msg, frac
+        try:
+            l2.ensure_day(req.symbol, day, progress)
+            job.update(state="done", message="Ready", day_index=1)
+        except Exception as e:
+            traceback.print_exc()
+            job.update(state="error", message=f"{type(e).__name__}: {e}")
+    threading.Thread(target=run, daemon=True).start()
+    return _jobs[job_id]
+
+
+@app.get("/api/book_feed")
+def book_feed(symbol: str, dp: int, dq: int, t_from: int, t_to: int):
+    """The order book of [t_from, t_to) within one UTC day as binary (see l2.feed_bytes); 409 if it was not built yet."""
+    _book_symbol(symbol)
+    if not (0 < t_to - t_from <= 86400 and t_from // 86400 == (t_to - 1) // 86400 and 0 <= dp <= 8 and 0 <= dq <= 8):
+        raise HTTPException(400, "a book chunk must lie within one UTC day")
+    try:
+        return Response(l2.feed_bytes(symbol, dp, dq, t_from, t_to), media_type="application/octet-stream")
+    except FileNotFoundError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+
 async def _service(symbol: str) -> "live.LiveService":
     if symbol not in SYMBOLS:
         raise HTTPException(400, f"Unknown symbol {symbol}")
-    if local.is_local(symbol):
-        raise HTTPException(400, f"{symbol} comes from local files: history and replay only (no live mode)")
+    if SYMBOLS[symbol].get("source") != "binance":
+        raise HTTPException(400, f"{symbol} comes from files on this computer: history and replay only (no live mode)")
     try:
         s = await live.hub.get(symbol)
         s.last_client = time.monotonic()  # (a replay of today uses it without a live socket: keep it running)
@@ -443,11 +520,17 @@ _after_cache: dict[tuple[str, str], tuple[float, dict]] = {}
 
 @app.get("/api/after_range")
 async def after_range(symbol: str, end: date):
-    """Low/high of the market from the day after `end` until now, from Binance's candles (1m up to 3 days back, then
-    1h, then 1d): whether a POC of the loaded range was traded again later, today included."""
+    """Low/high of the market from the day after `end` until now: whether a POC of the loaded range was traded again later.
+    Binance: its candles (1m up to 3 days back, then 1h, then 1d), today included. Futures: hourly, from the tick files up to
+    the newest one (`partial` = still reading files, ask again)."""
     global _after_api
     if symbol not in SYMBOLS:
         raise HTTPException(400, f"Unknown symbol {symbol}")
+    if SYMBOLS[symbol].get("source") == "futures":
+        try:  # (reads files: not on the event loop)
+            return await asyncio.to_thread(after.after_range, symbol, end)
+        except repo.RepoError as e:
+            return {"interval": None, "t": [], "lo": [], "hi": [], "error": str(e)}
     if local.is_local(symbol):  # (no market to ask: the chart counts only what is loaded)
         return {"interval": None, "t": [], "lo": [], "hi": []}
     hit = _after_cache.get((symbol, end.isoformat()))

@@ -18,8 +18,8 @@ import httpx
 import polars as pl
 import truststore
 
-from . import local, store
-from .config import ARCHIVE_BASE, OLD_TRADES_DIR, RAW_DIR, TMP_DIR
+from . import local, repo, store
+from .config import ARCHIVE_BASE, DATA_DIR, OLD_TRADES_DIR, RAW_DIR, SYMBOLS, TMP_DIR
 
 Progress = Callable[[str, float | None], None]  # (message, fraction 0..1 or None)
 
@@ -29,6 +29,13 @@ _locks_guard = threading.Lock()
 
 class ArchiveError(Exception):
     pass
+
+
+def _remove(path: Path) -> None:
+    """Delete a file, but only inside this app's own data folder (your source files are never touched)."""
+    if not path.resolve().is_relative_to(DATA_DIR.resolve()):
+        raise RuntimeError(f"Refusing to delete {path}: it is outside the data folder")
+    path.unlink(missing_ok=True)
 
 
 def _lock_for(symbol: str, day: str) -> threading.Lock:
@@ -83,7 +90,14 @@ def old_trades_path(symbol: str, day: str) -> Path:
 
 
 def is_cached(symbol: str, day: str) -> bool:
-    return store.is_complete(symbol, day)
+    if not store.is_complete(symbol, day):
+        return False
+    if SYMBOLS.get(symbol, {}).get("source") == "futures":  # (days stored before a newer version of the reader are rebuilt)
+        try:
+            return store.read_meta(symbol, day).get("source_rev", 0) >= repo.REV
+        except (OSError, ValueError):
+            return False
+    return True
 
 
 def _download(symbol: str, day: str, progress: Progress) -> Path:
@@ -122,7 +136,7 @@ def _download(symbol: str, day: str, progress: Progress) -> Path:
                     progress(f"Downloading {symbol} {day}: {mb} MB", done / total if total else None)
 
     if sha.hexdigest() != expected:
-        part.unlink(missing_ok=True)
+        _remove(part)
         raise ArchiveError(f"Checksum mismatch for {name}; please try again.")
     part.replace(dest)
     return dest
@@ -179,11 +193,11 @@ def cleanup_raw() -> int:
         symbol, day = z.parent.name, z.stem.rsplit("-aggTrades-", 1)[-1]
         if is_cached(symbol, day):
             freed += z.stat().st_size
-            z.unlink(missing_ok=True)
+            _remove(z)
     for f in OLD_TRADES_DIR.glob("*/*.parquet"):
         if is_cached(f.parent.name, f.stem):
             freed += f.stat().st_size
-            f.unlink(missing_ok=True)
+            _remove(f)
     return freed
 
 
@@ -192,17 +206,34 @@ def ensure_day(symbol: str, day: str, progress: Progress) -> None:
     with _lock_for(symbol, day):
         if is_cached(symbol, day):
             return
+        if SYMBOLS.get(symbol, {}).get("source") == "futures":
+            return _ensure_futures_day(symbol, day, progress)
         old = old_trades_path(symbol, day)
         try:
             if old.exists():
                 progress(f"Upgrading stored data for {symbol} {day}...", None)
                 store.build_day(symbol, day, pl.read_parquet(old))
-                old.unlink(missing_ok=True)
+                _remove(old)
             else:
                 # (days stored by m03-m07 come through here too: they lack data the replay needs)
                 zip_path = _download(symbol, day, progress)
                 progress(f"Processing {symbol} {day}...", None)
                 store.build_day(symbol, day, _read_zip(symbol, day, zip_path))
-                zip_path.unlink(missing_ok=True)
+                _remove(zip_path)
         except store.StoreError as e:
             raise ArchiveError(str(e)) from e
+
+
+def _ensure_futures_day(symbol: str, day: str, progress: Progress) -> None:
+    """Build one UTC day from the futures tick files (read only). A day without trades becomes a valid empty day."""
+    progress(f"Reading {symbol} {day} from the data folder...", None)
+    try:
+        res = repo.utc_day(symbol, day)
+        if res.trades.height == 0:
+            sym = SYMBOLS[symbol]
+            store.build_empty_day(symbol, day, sym["precision"], 0, res.meta)
+        else:
+            progress(f"Processing {symbol} {day}...", None)
+            store.build_day(symbol, day, res.trades, res.meta)
+    except (repo.RepoError, store.StoreError) as e:
+        raise ArchiveError(str(e)) from e

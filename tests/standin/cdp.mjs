@@ -1,11 +1,22 @@
-// Tiny driver for a throwaway headless Edge (own profile in the temp folder, not your browser).
+// Tiny driver for a throwaway headless Edge/Chrome (own profile in the temp folder, not your browser).
+// STRIX_BROWSER = path of the browser to use; otherwise Edge or Chrome from their usual places on Windows, macOS and Linux.
 import { spawn } from "node:child_process"; import fs from "node:fs";
 import os from "node:os"; import path from "node:path";
 const S = path.join(os.tmpdir(), "orderflow-standin"); // browser profile and screenshots
+function browserPath() {
+  if (process.env.STRIX_BROWSER) return process.env.STRIX_BROWSER;
+  const found = {
+    win32: ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe"],
+    darwin: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+  }[process.platform] ?? ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge"];
+  const p = found.find((f) => fs.existsSync(f));
+  if (!p) throw new Error("No Edge/Chrome found: set STRIX_BROWSER to the browser's executable");
+  return p;
+}
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function launch(w = 1720, h = 960, port = Number(process.env.CDP_PORT ?? 9333)) {
   // (CDP_PORT / CDP_PROFILE: a second browser for tests that run side by side)
-  const proc = spawn("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", ["--headless=new", "--hide-scrollbars", "--no-first-run", `--remote-debugging-port=${port}`, `--user-data-dir=${S}/${process.env.CDP_PROFILE ?? "edge_cdp"}`, `--window-size=${w},${h}`, "about:blank"], { stdio: "ignore" });
+  const proc = spawn(browserPath(), ["--headless=new", "--hide-scrollbars", "--no-first-run", `--remote-debugging-port=${port}`, `--user-data-dir=${S}/${process.env.CDP_PROFILE ?? "edge_cdp"}`, `--window-size=${w},${h}`, "about:blank"], { stdio: "ignore" });
   let target; for (let i = 0; i < 60 && !target; i++) { await sleep(250); try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch { } }
   const ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
   let id = 0; const wait = new Map(), errors = [], handlers = [];

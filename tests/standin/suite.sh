@@ -1,5 +1,5 @@
 #!/bin/bash
-# Live mode against a stand-in Binance (Windows, Git Bash, Edge):
+# Live mode against a stand-in Binance (Windows with Git Bash and Edge, or Linux with Chrome/Chromium; STRIX_BROWSER=... to choose):
 #   tests/standin/suite.sh <BTCUSDT-aggTrades-2026-11-22.zip> [test ...]
 # The zip is Binance's archive of 2026-11-22 (data.binance.vision); its trades are replayed 12 hours earlier.
 # Tests (all by default):
@@ -12,9 +12,20 @@
 # Needs Python with the app's requirements plus numpy (PY=... to choose it).
 HERE="$(cd "$(dirname "$0")" && pwd)"; ZIP="$1"; shift; cd "$HERE"
 TESTS="${*:-units midnight replay limits fetch safety}"
-export APP_DIR="$(cygpath -m "${TEMP:-/tmp}")/orderflow-standin-app"
+TMPD="${TEMP:-${TMPDIR:-/tmp}}"; command -v cygpath >/dev/null 2>&1 && TMPD="$(cygpath -m "$TMPD")"
+export APP_DIR="$TMPD/orderflow-standin-app"
 export STANDIN_SHIFT=1  # the browser's date follows the stand-in's day (see cdp.mjs)
-stop() { powershell -NoProfile -Command "\$ids = netstat -ano | Select-String ':(8780|8790) .*LISTEN' | ForEach-Object { (\$_ -split '\s+')[-1] }; foreach (\$p in \$ids) { Stop-Process -Id \$p -Force -ErrorAction SilentlyContinue }; Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { \$_.CommandLine -like '*orderflow-standin*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" >/dev/null 2>&1; sleep 2; }
+stop() {
+  if command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -Command "\$ids = netstat -ano | Select-String ':(8780|8790) .*LISTEN' | ForEach-Object { (\$_ -split '\s+')[-1] }; foreach (\$p in \$ids) { Stop-Process -Id \$p -Force -ErrorAction SilentlyContinue }; Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { \$_.CommandLine -like '*orderflow-standin*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" >/dev/null 2>&1; 
+  else  # Linux / macOS: whatever listens on the two ports, and the throwaway browser
+    for port in 8780 8790; do
+      for pid in $(ss -ltnp 2>/dev/null | grep ":$port " | sed -E 's/.*pid=([0-9]+).*/\1/'); do kill "$pid" 2>/dev/null; done
+    done
+    pkill -f 'user-data-dir=.*orderflow-standin' 2>/dev/null
+  fi
+  sleep 2
+}
 # up <limit> <stand-in args...>
 up() { stop; local limit=$1; shift; (MOCK_LIMIT=$limit ./run.sh "$@" > /dev/null 2>&1 &); sleep 3; for i in $(seq 90); do sleep 1; curl -s localhost:8780/api/health >/dev/null && return; done; }
 for t in $TESTS; do

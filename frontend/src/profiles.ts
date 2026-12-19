@@ -13,6 +13,7 @@
  *
  * Everything is painted in device pixels (crisp edges) below the candles / footprint.
  */
+import { dayStartOf, nextDayStart } from "./session";
 import {
   LineSeries,
   type IChartApi, type IPrimitivePaneView, type ISeriesApi, type ISeriesPrimitive, type Logical,
@@ -216,8 +217,9 @@ export class ProfileLayer {
     const ctx = this.ctx!;
     const out: Wanted[] = [];
     if (this.settings.periods.includes("day")) {
-      const a = Date.parse(ctx.start + "T00:00:00Z") / 1000, b = Date.parse(ctx.end + "T00:00:00Z") / 1000;
-      for (let d = a; d <= b; d += 86400) out.push({ kind: "day", from: d, to: d + 86400 });
+      // one per day (futures: per trading session) that touches the loaded range [start 00:00, end 24:00) UTC
+      const a = Date.parse(ctx.start + "T00:00:00Z") / 1000, b = Date.parse(ctx.end + "T00:00:00Z") / 1000 + 86400;
+      for (let d = dayStartOf(a); d < b; d = nextDayStart(d)) out.push({ kind: "day", from: d, to: nextDayStart(d) });
     }
     for (const [a, b] of this.settings.custom) out.push({ kind: "custom", from: a, to: b });
     const now = this.live?.now;

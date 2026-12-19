@@ -15,6 +15,7 @@
  *
  * Prices and quantities are whole numbers of the smallest unit (price * 10^dp, quantity * 10^dq): sums are exact.
  */
+import { dayKey, dayStartOf } from "./session.ts";
 
 /** Slices in columns. `cells[i]` = how many (price, buy, sell) rows belong to slice i. */
 export interface Feed {
@@ -562,6 +563,8 @@ export class CandleView {
   private e: Engine;
   tf: number;
   private reset: "none" | "day";
+  /** The day (UTC day or session) the last slice belonged to, to see where a new one starts. */
+  private lastKey = NaN;
 
   /** `history` = candles of the days before the engine's base, same timeframe and CVD mode (becomes part of `out`). */
   constructor(e: Engine, tf: number, reset: "none" | "day", history: Candles) {
@@ -569,6 +572,12 @@ export class CandleView {
     this.out = history;
     const n = history.t.length;
     this.cvd0 = reset === "none" && n ? history.cvd_c[n - 1] : 0;
+    // a session that began before the engine's base (futures: 22:00/23:00 UTC) carries its total over: the history
+    // ends exactly at the base, so its last CVD close is the session's total at that moment, whatever the timeframe
+    if (reset === "day" && n && dayKey(e.base - 1) === dayKey(e.base)) {
+      this.cvd0 = history.cvd_c[n - 1];
+      this.lastKey = dayKey(e.base);
+    }
     this.cvd = 0;
   }
 
@@ -580,8 +589,10 @@ export class CandleView {
     for (let i = this.pos; i < e.ts.len; i++) {
       const ts = e.ts.a[i], t = Math.floor(ts / this.tf) * this.tf;
       let k = x.t.length - 1;
-      if (this.reset === "day" && (i > 0 ? Math.floor(e.ts.a[i - 1] / DAY) : -1) !== Math.floor(ts / DAY)) {
-        this.cvd = 0; this.cvd0 = 0;
+      if (this.reset === "day") {
+        const key = dayKey(ts);
+        if (key !== this.lastKey) { this.cvd = 0; this.cvd0 = 0; }
+        this.lastKey = key;
       }
       const start = this.cvd0 + this.cvd / qs;
       const o = e.o.a[i] / ps, h = e.h.a[i] / ps, l = e.l.a[i] / ps, c = e.c.a[i] / ps;
@@ -638,7 +649,7 @@ export class VwapView {
     for (let i = Math.max(0, i0); i < t.length; i++) {
       // a candle's VWAP is taken at its close; while it forms, at the latest second seen
       const end = Math.min(Math.ceil(e.now) - 1, t[i] + this.tf - 1);
-      const begin = this.mode === "session" ? Math.floor(end / DAY) * DAY - 1 : end - this.window;
+      const begin = this.mode === "session" ? dayStartOf(end) - 1 : end - this.window;
       const [v1, p1, q1] = e.cumAt(end);
       const ie = e.sliceAt(end + 1), ib = e.sliceAt(Math.max(begin, e.base - 1) + 1);
       const bandsKnown = !e.flagged(ib, ie);

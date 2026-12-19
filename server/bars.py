@@ -7,7 +7,7 @@ from threading import Lock
 
 import polars as pl
 
-from . import store
+from . import session, store
 from .archive import data_days
 
 _cache: OrderedDict[tuple, dict] = OrderedDict()
@@ -54,7 +54,8 @@ def candles(symbol: str, start: date, end: date, tf_seconds: int, cvd_reset: str
       v bv sv      total / taker-buy / taker-sell volume (base asset)
       n            number of aggregated trades
       cvd_o/h/l/c  cumulative volume delta, with its real intrabar high/low
-    cvd_reset: "none" = CVD accumulates from the first loaded day, "day" = restarts at 00:00 UTC.
+    cvd_reset: "none" = CVD accumulates from the first loaded day, "day" = restarts at 00:00 UTC (futures: at the start
+    of each trading session, 18:00 US/Eastern).
     """
     cols = ("o", "h", "l", "c", "v", "bv", "sv", "cvd_o", "cvd_h", "cvd_l", "cvd_c")
 
@@ -63,10 +64,16 @@ def candles(symbol: str, start: date, end: date, tf_seconds: int, cvd_reset: str
         if not days:
             return {"t": [], **{k: [] for k in cols}, "n": []}
         cum = (pl.col("bv") - pl.col("sv")).cum_sum()
+        lf = store.scan_seconds(symbol, days)
         if cvd_reset == "day":
-            cum = cum.over(pl.col("ts") // DAY_S)
+            if session.anchored(symbol):
+                lo = int(datetime_utc(start))
+                lf = session.with_session(lf, "ts", lo, int(datetime_utc(end)) + DAY_S)
+                cum = cum.over("sess")
+            else:
+                cum = cum.over(pl.col("ts") // DAY_S)
         df = (
-            store.scan_seconds(symbol, days)
+            lf
             .with_columns(bucket=(pl.col("ts") // tf_seconds) * tf_seconds, cvd=cum)
             .with_columns(cvd0=pl.col("cvd") - (pl.col("bv") - pl.col("sv")))  # CVD at the second's start
             .group_by("bucket", maintain_order=True)
@@ -186,6 +193,10 @@ def big_trades(symbol: str, start: date, end: date) -> dict:
         info = []
         for d in _days(symbol, start, end):
             m = store.read_meta(symbol, d)
+            if m["orders"] == 0:  # a day without trades
+                info.append({"t": int(datetime_utc(date.fromisoformat(d))), "orders": 0, "floor": 0,
+                             "thresholds": {k: 0 for k in BUBBLE_STRENGTHS}})
+                continue
             df = store.scan_big(symbol, [d]).sort(["ts", "sell"]).collect()
             sizes = df["q"].sort(descending=True)
 
@@ -218,11 +229,15 @@ def vwap(symbol: str, start: date, end: date, tf_seconds: int, mode: str = "sess
     history to be complete; `full_from` = first candle time where the window is fully covered).
     """
     days = _days(symbol, start, end)
+    days_end = end
+    range_start = int(datetime_utc(start))
 
     def build():
         if not days:
-            return {"t": [], "vwap": [], "sd": [], "full_from": int(datetime_utc(start)) + (window_s if mode == "rolling" else 0)}
-        first = store.scan_seconds(symbol, days[:1]).select(pl.col("o").first()).collect().item()
+            return {"t": [], "vwap": [], "sd": [], "full_from": range_start + (window_s if mode == "rolling" else 0)}
+        first = store.scan_seconds(symbol, days).select(pl.col("o").first()).collect().item()
+        if first is None:  # nothing traded in the whole range
+            return {"t": [], "vwap": [], "sd": [], "full_from": range_start + (window_s if mode == "rolling" else 0)}
         sec = pl.concat([store.vwap_seconds(symbol, d, first) for d in days]).sort("ts")
         cum = sec.select(
             "ts",
@@ -232,7 +247,10 @@ def vwap(symbol: str, start: date, end: date, tf_seconds: int, mode: str = "sess
             sec.select(t=(pl.col("ts") // tf_seconds) * tf_seconds).unique(maintain_order=True)
         )
         q = candle_t.with_columns(end=pl.col("t") + tf_seconds - 1)
-        if mode == "session":
+        if mode == "session" and session.anchored(symbol):
+            q = session.with_session(q.sort("end"), "end", int(datetime_utc(start)), int(datetime_utc(days_end)) + DAY_S)
+            q = q.with_columns(begin=pl.col("sess") - 1).drop("sess")
+        elif mode == "session":
             q = q.with_columns(begin=(pl.col("end") // DAY_S) * DAY_S - 1)
         else:
             q = q.with_columns(begin=pl.col("end") - window_s)
@@ -251,7 +269,6 @@ def vwap(symbol: str, start: date, end: date, tf_seconds: int, mode: str = "sess
             vwap=pl.when(v > 0).then(mean + first),
             sd=pl.when(v > 0).then(pl.max_horizontal(var, 0.0).sqrt()),
         )
-        range_start = int(datetime_utc(start))
         return {
             "t": out["t"].to_list(),
             "vwap": out["vwap"].round(6).to_list(),

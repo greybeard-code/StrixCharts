@@ -20,12 +20,24 @@ export class OrderBook {
   seq = -1;
   /** false while waiting for a full copy (at the start, or after a change went missing) */
   valid = false;
+  /** why there is no book right now (a replay: loading, or the files say nothing for that time) */
+  note = "";
   gaps = 0;
   private listeners: ((c: BookChange) => void)[] = [];
 
   constructor(public dp: number, public dq: number, private askFull: () => void) {}
 
   onChange(fn: (c: BookChange) => void) { this.listeners.push(fn); }
+
+  /** A replay: put the book exactly as the files had it (levels as [price units, quantity units]); null: not known now. */
+  setState(time: number, bids: [number, number][] | null, asks: [number, number][] | null, note = "") {
+    this.valid = !!bids && !!asks;
+    this.note = this.valid ? "" : note;
+    this.bids = new Map(bids ?? []);
+    this.asks = new Map(asks ?? []);
+    this.time = time;
+    for (const fn of this.listeners) fn({ time, b: bids ?? [], a: asks ?? [], full: true });
+  }
 
   /** A "book" message from the server. */
   apply(m: { kind: string; seq: number; prev?: number; u: number; E: number; dp: number; dq: number; b: [number, number][]; a: [number, number][] }) {

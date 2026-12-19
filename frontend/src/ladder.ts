@@ -1,5 +1,5 @@
 /**
- * The order book ladder (DOM), live mode only. One row per price (grouped):
+ * The order book ladder (DOM): live mode, or a replay of futures with depth files. One row per price (grouped):
  *   Sells | Bids | Price | Asks | Buys | Volume
  * Bids / Asks: resting orders now (from the live order book), with size bars, heat shading and a stronger colour
  * for walls. Sells / Buys: traded at market at that price over a recent window. Volume: traded at that price today.
@@ -7,6 +7,7 @@
  * centred on the price until it is scrolled; Centre (or the C key) brings it back.
  */
 import type { OrderBook } from "./book";
+import { dayStartOf } from "./session";
 import type { Engine, Trade } from "./engine";
 import { fmtCell } from "./footprint";
 import { ui } from "./ui";
@@ -27,7 +28,8 @@ export const GROUPINGS: Record<string, { def: number; list: number[] }> = {
   SOLUSDT: { def: 0.01, list: [0.01, 0.02, 0.05, 0.1, 0.5] },
 };
 export function groupings(symbol: string, tick: number) {
-  return GROUPINGS[symbol] ?? { def: tick * 10, list: [1, 5, 10, 50, 100].map((k) => Number((k * tick).toFixed(10))) };
+  // (a book of 10 levels a side is a few ticks deep: the first row is one tick)
+  return GROUPINGS[symbol] ?? { def: tick, list: [1, 2, 4, 10, 20, 40].map((k) => Number((k * tick).toFixed(10))) };
 }
 
 export interface LadderFeed {
@@ -98,6 +100,13 @@ export class Ladder {
     this.invalidate();
   }
 
+  /** The last traded price (price units), when it does not come from a trade stream (a replay). */
+  setLast(p: number) {
+    if (p === this.lastPrice || (Number.isNaN(p) && Number.isNaN(this.lastPrice))) return;
+    this.lastPrice = p;
+    this.invalidate();
+  }
+
   recentre() {
     this.auto = true;
     this.centreRow = NaN;
@@ -132,7 +141,7 @@ export class Ladder {
     ctx.fillRect(0, 0, W, H);
 
     if (!book.valid) {
-      this.note.textContent = book.gaps ? "An order book update went missing: rebuilding the book..." : "Loading the order book...";
+      this.note.textContent = book.note || (book.gaps ? "An order book update went missing: rebuilding the book..." : "Loading the order book...");
       this.note.classList.remove("hidden");
       return;
     }
@@ -153,7 +162,7 @@ export class Ladder {
     const colW = (i: number) => cw[i] * sc;
 
     // traded at market: recent window and today (the engine's own price profiles, kept up to date incrementally)
-    const now = e.now, day0 = Math.max(e.base, Math.floor((now - 1) / 86400) * 86400);
+    const now = e.now, day0 = Math.max(e.base, dayStartOf(now - 1)); // (the day: a trading session for futures)
     const recent = e.profile("dom-recent", Math.max(e.base, now - this.window), now + 1, this.group, null);
     const today = e.profile("dom-today", day0, now + 1, this.group, null);
     const at = (pr: { r0: number; b: ArrayLike<number>; s: ArrayLike<number> }, r: number): [number, number] => {

@@ -11,6 +11,9 @@ bar-by-bar replay for both; live charts, an order book ladder (DOM) and a liquid
 symbols (BTCUSDT, ETHUSDT and SOLUSDT). It runs on your own computer and shows in your web browser.
 No account, no subscription, nothing to install system-wide.
 
+It can also chart **NQ and MNQ futures** from tick data files you already have (history and replay; see
+[Futures from your own files](#futures-nq-mnq-from-your-own-files)).
+
 Made by Strix Systems: videos on order flow trading at **[youtube.com/@strix.systems](https://www.youtube.com/@strix.systems)**.
 The **Help** link at the bottom of the app opens this guide.
 
@@ -90,7 +93,7 @@ uses that instead of downloading its own Python (see [For developers](#for-devel
    **Footprint** (what traded at every price inside each candle), **Big trades**, **VWAP**, **Profiles**, **MA**.
 4. In the **History | Replay | Live** switch, press **Replay**, click a candle, and press **Play** to watch the day
    happen again. **History** takes you back.
-5. Press **Live** to follow the market right now, then **DOM** for the order book (DOM and Heatmap only appear in live).
+5. Press **Live** to follow the market right now, then **DOM** for the order book (DOM and Heatmap only appear in live; NQ / MNQ have both in a replay too).
 
 Everything you set is in the address bar of the browser, so a bookmark brings back exactly the same view, with the
 same features switched on.
@@ -117,9 +120,9 @@ same features switched on.
 - **Replay**: pick a moment and watch the market play back as it happened, at 1x to 300x, with nothing from the
   future on the chart. Works for today too, and for your own trade files.
 - **Live**: the chart moves with every trade, on every timeframe, and fills in the earlier part of today by itself.
-- **DOM** (order book ladder, live only): resting bids and asks per price next to the chart, with recent buying and
+- **DOM** (order book ladder, live; and in a replay of NQ / MNQ when you have depth files): resting bids and asks per price next to the chart, with recent buying and
   selling and today's volume per price.
-- **Heatmap (beta)** (live only, off until you switch it on): the resting orders of the order book over time, behind
+- **Heatmap (beta)** (live; and in a replay of NQ / MNQ when you have depth files; off until you switch it on): the resting orders of the order book over time, behind
   the candles. Brighter = more size waiting at that price.
 - **Text size**: Small to Extra large for everything at once.
 - **Time zone**: show times in UTC, New York, Chicago, London and others, or your computer's own.
@@ -127,24 +130,79 @@ same features switched on.
 
 The [feature guide](#feature-guide) further down explains each one in detail.
 
+## Futures (NQ, MNQ) from your own files
+
+This is separate from [Your own data](#your-own-data) (CSV trade files, any market, added in the app's Local data dialog): NQ and MNQ are read
+in place from tick Parquet files you point the app at, and have trading-session days and a replay order book.
+
+If you have tick data for E-mini and Micro E-mini Nasdaq-100 futures as Parquet files, StrixCharts reads them in place
+and shows **NQ** and **MNQ** next to the crypto symbols, in history and replay, with every tool (footprint, big trades,
+volume / delta / CVD, VWAP, profiles, drawings). Without a data folder the two symbols are simply not offered.
+
+- **Point it at the folder** with the `STRIX_DATA_ROOT` environment variable (`BACKTESTER_DATA_ROOT` is used if that is
+  not set), or put the folder's path on the first line of a file called `data_root.txt` next to `Start.bat` / `start.sh`.
+  The start window says whether the folder was found.
+- **Layout and columns**: `<folder>/<year>/<SYMBOL>-<year>_L1/<YYYYMMDD>.parquet` (the same without the year folder also
+  works), one file per US/Eastern calendar day, with the columns `Timestamp` (ns), `MarketDataType`
+  (0 = ask quote, 1 = bid quote, 2 = trade; other values are ignored), `Price` and `Volume`. Files stamped with the
+  Parquet key `replay_importer.timestamps = UTC` are read as UTC; files without it are read as Eastern wall-clock time.
+- **Your files are only read, never changed or deleted.** What the app builds from them (the same compact days as for
+  Binance, about 4-10 MB each) goes to `data/days/`. The first load of a day takes 1 to 10 seconds.
+- **Who bought and who sold**: the files have no aggressor flag, so each trade is classed from the quotes: at or above
+  the ask = buyer, at or below the bid = seller. A trade on a crossed or missing quote uses the tick rule (up from the
+  previous price = buy, down = sell, unchanged = same as before). That is a model, not the exchange's own flag; the count
+  of such trades is in each day's `meta.json` (typically 1 to 3 a day).
+- **Trading sessions**: the data is stored per UTC day (built from the two Eastern-day files that overlap it), but the
+  things that restart "every day" follow the trading session, which runs from 18:00 US/Eastern to 18:00 the next day
+  (22:00 UTC in summer, 23:00 UTC in winter, Sunday evening belongs to Monday): the **session VWAP**, the **daily CVD
+  reset** and the **per-day profiles**. The first session of a loaded range is partial if it began before the first loaded
+  day. Candle times stay UTC (a 4h or 1d candle does not start at the session start), and the big-trade filter
+  ("the biggest 0.1% of the day's orders") still counts per UTC day.
+- **Weekends and days without trades** show as empty days.
+- **Gaps and rolls are marked on the chart.** An amber line with "No trades for 12 min" shows a silence of 10 minutes or
+  more (the market's own daily break and the weekend are left out, so early closes on holidays do show). A blue dashed line
+  with "Roll +250.00 (+1.00%)" shows where the price steps by 0.3% or more within 5 minutes where one day's file ends and
+  the next begins: there the data changes contract. A roll that falls in a weekend close, or a smaller step, is not marked.
+  In a replay a mark appears when the replay clock reaches it. The same lists are in each day's `meta.json`.
+- **Contracts are not adjusted**: a range across a quarterly roll shows a price jump, and VWAP and profiles across it
+  mix two contracts. Load ranges inside one contract when that matters.
+- **Untested POCs** are checked against everything after the loaded range, up to the newest day in your files (the
+  highest and lowest price of each hour). The first check after a long stretch reads the files and can take a while (the
+  lines may show as untested until it is done); the result is kept in `data/after/`. Prices are not adjusted across a roll.
+- **No live mode** for these symbols (no live feed).
+- **DOM in a replay (needs depth files)**: if `<folder>/<year>/<SYMBOL>-<year>_L2/<YYYYMMDD>.parquet` files exist next to the
+  tick files (one per US/Eastern day, columns `Timestamp` (ns), `MarketDataType` (0 = ask, 1 = bid), `Operation`
+  (0 = add, 1 = update, 2 = remove), `Position` (0 to 9, 10 = pushed out of the book), `Price` and `Volume`, each file
+  starting with a full snapshot), the **DOM** button works in a replay: press **Replay**, start somewhere, switch DOM on.
+  The book is followed position by position, as the files define it, and shown as it stood at the end of the second before
+  the replay clock. The first time a day is opened the app builds its book (up to about 30 seconds; the panel shows
+  the progress) and keeps it in `data/book/`.
+  - **Only 10 levels a side**, so the grouping starts at one tick, and the heatmap is a thin band around the price.
+  - **The heatmap (beta) fills as the replay plays**, from where it started, one column per second of the book as it
+    stood then (not in History, and it starts empty again when you start another replay).
+  - **Coverage is patchy**: where the files say nothing for 60 seconds or more (a hole in the recording, the daily break,
+    a day without depth files) the panel says "No order book data in the files for this time".
+  - A last trade can sit a few ticks outside the quotes: the book is a snapshot at the end of a second, not tick by tick.
+
 ## Limits
 
 - **Downloads are Binance USDT-M futures only**, and only BTCUSDT, ETHUSDT and SOLUSDT. No spot, no other
-  exchanges. Other markets work from [your own trade files](#your-own-data), in history and replay: no live mode
-  and no order book.
+  exchanges. Other markets work from [your own trade files](#your-own-data) (CSV), in history and replay: no live mode
+  and no order book. NQ and MNQ come from your own tick Parquet files only (see [Futures from your own files](#futures-nq-mnq-from-your-own-files)).
 - **Binance is blocked in some countries** (for example the USA). If Binance does not
   answer from where you are, the app says so. Days already downloaded keep working; a VPN is your own decision
   and responsibility.
 - **History and replay move in one-second steps.** The free daily archive is stored per second, so a replay
   shows each second at once. Live mode moves with every single trade.
 - **No order book history.** Binance does not give out past order books for free, so the DOM ladder and the
-  liquidity heatmap work in live mode only.
-- **The heatmap only covers the live session**: from the moment you pressed Live (or switched symbol) until now.
+  liquidity heatmap work in live mode only (NQ / MNQ: both also work in a replay, if you have depth files).
+- **The heatmap only covers the live session** (or, for NQ / MNQ, the replay): from the moment you pressed Live or started the replay (or switched symbol) until now.
   Closing the browser tab, restarting the app or changing symbol starts it empty again.
 - New days appear in Binance's archive the next morning (usually 07:00-08:30 UTC). Until then live mode fetches
   that time trade by trade, which takes a while for a busy day (the live bar shows the progress).
 - Times are shown in UTC unless you choose another time zone in the settings (the gear button). Days always start
-  at 00:00 UTC, whatever the time zone: 1d candles, the daily VWAP, the daily CVD reset and the daily profiles.
+  at 00:00 UTC, whatever the time zone: 1d candles, the daily VWAP, the daily CVD reset and the daily profiles. (NQ and MNQ are
+  the exception: their session VWAP, daily CVD reset and daily profiles follow the trading session, 18:00 US/Eastern.)
 - The app is for looking at the market. It cannot place orders and it never asks for a Binance account or keys.
 
 ## Where your data goes
@@ -160,7 +218,7 @@ nothing.
 
 | Folder | What it is |
 |---|---|
-| `data/days/` | The downloaded days, converted (about 4-12 MB per BTC day). Safe to delete: they are downloaded again when needed. |
+| `data/days/` | The days, converted (about 4-12 MB per BTC day; NQ and MNQ days are built from your files). Safe to delete: they are made again when needed. |
 | `data/live/` | Trades fetched live for days the archive does not have yet. Deleted by itself once the archive is in. |
 | `data/drawings/` | Your drawings, one file per symbol. Keep this one. |
 | `data/local_symbols.json` | Your local data symbols (name, folder, tick size). Keep this one too. |
@@ -261,7 +319,7 @@ app; your files stay where they are.
     press ✎ and drag across the chart (Esc cancels),
   - bright blue = value area (70% by default), dark blue = outside, amber = POC, dotted lines = VAH / VAL,
   - "Extend untested POCs" (off by default): a POC line runs on until price trades there again; untested ones reach
-    the right edge with an "nPOC" label. "Again" means up to now, today included: in history the app checks Binance's
+    the right edge with an "nPOC" label. "Again" means up to now, today included: in history the app checks Binance's (NQ and MNQ: your files')
     candles after the loaded range too, so history and live agree,
   - Row size Auto: bars are always about 2 pixels high, at any zoom. POC / VAH / VAL of days and custom profiles
     use a fixed price resolution and do not move when you zoom. With a fixed row size, both use that size.
@@ -353,7 +411,7 @@ app; your files stay where they are.
   - price grouping per symbol (BTC 0.1 to 50, default 1; ETH 0.01 to 5, default 0.1; SOL 0.01 to 0.5, default 0.01),
   - the book comes from Binance's REST snapshot plus its 100 ms depth stream. If an update goes missing, the book is
     rebuilt from a new snapshot (the ladder says so meanwhile) instead of showing a wrong book.
-- **Heatmap (beta)** (liquidity heatmap, live mode only, off by default; ▾ opens the settings). It is an early
+- **Heatmap (beta)** (liquidity heatmap, live mode or an NQ / MNQ replay with depth files, off by default; ▾ opens the settings). It is an early
   version: it works, but is not very usable yet. It shows the resting orders of the order book over time, drawn
   behind the candles. Brighter = more size waiting at that price; walls show as bright amber lines.
   Big trade bubbles, averages and drawings stay on top.
@@ -421,10 +479,15 @@ cd frontend
 npm install
 npm run build      # writes the built app to ../web
 npm test          # engine tests, needs the app running with the test days loaded (see tests/engine.test.mjs)
+                  # (ONLY=NQ,MNQ runs just the futures cases; session_test: node tests/session.test.mjs)
 npm run dev        # live-reload dev server on :5173 (run the Python server too)
 ```
 
-The browser tests drive Microsoft Edge (headless) from its standard install folder.
+The futures reader has tests on small generated files (no real data needed): `python -m pytest tests/test_repo.py`
+(install pytest in the app's `.venv` first).
+
+The browser tests drive a headless Edge or Chrome from its standard install folder on Windows, macOS or Linux;
+set `STRIX_BROWSER` to the browser's executable to use another one. `tests/standin/suite.sh` runs in Git Bash on Windows or in bash on Linux.
 
 Local data: `python -m tests.local_data_test [a Databento trades file]` builds days from small sample files in every
 accepted layout (and from the real file, compared with its CSV) in a temporary data folder. `ORDERFLOW_DATA_DIR`

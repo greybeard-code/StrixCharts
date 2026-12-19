@@ -3,11 +3,20 @@ export type { BigTrades } from "./engine";
 
 export interface SymbolInfo {
   tick: number; precision: number;
-  /** "local" = from trade files on this computer (history only) */
-  source?: "binance" | "local";
+  /** "binance" (archive + live), "futures" (own tick files: history and replay only) or "local" (own trade files, history and replay) */
+  source?: "binance" | "futures" | "local";
   /** money per 1.00 of price for one contract / coin */
   point_value?: number;
-  folder?: string; tz?: string; first_day?: string | null; last_day?: string | null;
+  folder?: string; tz?: string;
+  /** what quantities are counted in (BTC, contracts, ...) */
+  unit?: string;
+  live?: boolean;
+  /** "et18": a day is a trading session (18:00 US/Eastern to 18:00); absent: UTC days */
+  session?: string;
+  /** futures and local data: the first and last day the data covers */
+  first_day?: string | null; last_day?: string | null;
+  /** futures: there are order book (depth) files: the DOM works in a replay */
+  book?: boolean;
 }
 export interface Meta { symbols: Record<string, SymbolInfo>; timeframes: string[]; version: string }
 
@@ -74,6 +83,12 @@ export const getCandles = (symbol: string, start: string, end: string, tf: strin
 /** Big orders (all fills of one aggressor side in one millisecond), column-wise. t in milliseconds. */
 export const getBigTrades = (symbol: string, start: string, end: string) =>
   request<BigTrades>(`/api/bigtrades?${new URLSearchParams({ symbol, start, end })}`);
+
+/** Futures data: stretches without any trades (seconds, UTC) and price steps where the data changes contract. */
+export interface FeedMarks { gaps: [number, number][]; rolls: { t: number; from: number; to: number }[] }
+
+export const getMarks = (symbol: string, start: string, end: string) =>
+  request<FeedMarks>(`/api/marks?${new URLSearchParams({ symbol, start, end })}`);
 
 /** VWAP + standard deviation at each candle close. Values before full_from are incomplete (rolling warm-up). */
 export interface VwapData { t: number[]; vwap: (number | null)[]; sd: (number | null)[]; full_from: number }
@@ -184,7 +199,7 @@ export const getLiveUpto = (symbol: string) =>
   request<{ upto: number; connected: boolean }>(`/api/live/upto?${new URLSearchParams({ symbol })}`);
 
 /** Low/high of the market after a history range until now (whether untested POCs were traded again later). */
-export interface AfterRange { interval: string | null; t: number[]; lo: number[]; hi: number[] }
+export interface AfterRange { interval: string | null; t: number[]; lo: number[]; hi: number[]; partial?: boolean }
 export const getAfterRange = (symbol: string, end: string) =>
   request<AfterRange>(`/api/after_range?${new URLSearchParams({ symbol, end })}`);
 
@@ -192,3 +207,23 @@ export const cancelReplayFill = (symbol: string) =>
   request<LiveStatus>("/api/live/replay_cancel", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol }),
   });
+
+// ------------------------------------------------------------------ order book of a replay (futures depth files)
+/** The book at the end of each listed second: n rows, `ts`, and per row the 10 best levels (best first, 0 = no level). */
+export interface BookPiece { n: number; ts: Int32Array; bp: Int32Array; ap: Int32Array; bq: Int32Array; aq: Int32Array }
+
+export const prepareBook = (symbol: string, day: string) =>
+  request<Job>("/api/book/prepare", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol, day }),
+  });
+
+export async function getBookFeed(symbol: string, dp: number, dq: number, from: number, to: number): Promise<BookPiece> {
+  const buf = await binary(`/api/book_feed?${new URLSearchParams({ symbol, dp: String(dp), dq: String(dq), t_from: String(from), t_to: String(to) })}`);
+  const h = new Int32Array(buf, 0, 4), n = h[0];
+  if (h[1] !== 1000 + dp * 10 + dq) throw new Error(`Order book data came in other units than asked for (${h[1]})`);
+  const a = new Int32Array(buf, 16), L = 10;
+  return {
+    n, ts: a.subarray(0, n), bp: a.subarray(n, n + n * L), ap: a.subarray(n + n * L, n + 2 * n * L),
+    bq: a.subarray(n + 2 * n * L, n + 3 * n * L), aq: a.subarray(n + 3 * n * L, n + 4 * n * L),
+  };
+}

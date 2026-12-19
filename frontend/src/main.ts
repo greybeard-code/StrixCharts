@@ -1,3 +1,4 @@
+import { dayStartOf, setSessionDays, sessionDays } from "./session";
 import "./style.css";
 import {
   CandlestickSeries, ColorType, CrosshairMode, createChart,
@@ -5,12 +6,12 @@ import {
   type AutoscaleInfo,
 } from "lightweight-charts";
 import {
-  getBigTrades, getCandles, getJob, getMeta, getVwap, getVwapSeconds, prepare, type Candles, type Meta, type VwapData,
+  getBigTrades, getCandles, getJob, getMarks, getMeta, getVwap, getVwapSeconds, prepare, type Candles, type Meta, type VwapData,
 } from "./api";
 import { CandleView, VwapView, emptyCandles, type VwapHistory } from "./engine";
 import { Replay, SPEEDS } from "./replay";
 import { Live } from "./live";
-import { Countdown, IncompleteMarks } from "./marks";
+import { Countdown, FeedMarkLayer, IncompleteMarks } from "./marks";
 import { cancelReplayFill, getAfterRange, prepareReplay, setLiveFill, type LiveStatus, type ReplayPlan } from "./api";
 import { BubbleLayer, fmtSize, type Strength } from "./bubbles";
 import { VwapLayer } from "./vwap";
@@ -20,6 +21,8 @@ import { IndicatorPanes, PANE_IDS, PANE_NAMES, type PaneId } from "./panes";
 import { readUrl, writeUrl, type ViewState } from "./urlState";
 import { TEXT_SIZE_NAMES, loadTextSize, setTextSize, ui, withRoom, type TextSize } from "./ui";
 import { Ladder, groupings } from "./ladder";
+import { BookFeed } from "./bookfeed";
+import type { OrderBook } from "./book";
 import { DEFAULT_MAS, MaLayer, type MaSpec } from "./ma";
 import { Drawings, type Tool } from "./drawings";
 import { Heatmap } from "./heatmap";
@@ -379,6 +382,7 @@ function buildPaneToggles() {
 
 function syncControls() {
   els.symbol.value = state.symbol;
+  syncSymbolFeatures();
   els.start.value = state.start;
   els.end.value = state.end;
   syncDateButtons();
@@ -462,10 +466,33 @@ function setSeg(seg: HTMLElement, value: string) {
   for (const b of seg.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("active", b.dataset.v === value);
 }
 
-function baseAsset() { return state.symbol.replace(/USDT$/, ""); }
+function baseAsset() { return meta?.symbols[state.symbol]?.unit ?? state.symbol.replace(/USDT$/, ""); }
+
 /** From trade files on this computer: history and replay (no live, nothing asked from Binance). */
 function isLocal(symbol: string = state.symbol) { return meta?.symbols[symbol]?.source === "local"; }
-const LOCAL_ONLY = "comes from local files: history and replay only, no live mode";
+/** Futures tick files read in place (history and replay; the DOM and heatmap work in a replay when depth files exist). */
+const isFutures = (symbol: string) => meta?.symbols[symbol]?.source === "futures";
+/** Any symbol that comes from files on this computer: no live mode, no Binance. */
+const fromFiles = (symbol: string = state.symbol) => isLocal(symbol) || isFutures(symbol);
+const LOCAL_ONLY = "comes from files on this computer: history and replay only, no live mode";
+
+/** Futures: a "day" is a trading session (18:00 US/Eastern to 18:00), for the session VWAP, daily CVD and day profiles. */
+function useSessionFor(symbol: string) {
+  const on = meta?.symbols[symbol]?.session === "et18";
+  setSessionDays(on);
+  document.querySelector<HTMLElement>("#vw-pop [data-v=session]")!.title =
+    on ? "Resets at the start of each trading session (18:00 US/Eastern)" : "Resets every day at 00:00 UTC";
+  document.querySelector<HTMLElement>("[data-v=day]")!.title =
+    on ? "Back to zero at the start of each trading session (18:00 US/Eastern)" : "Back to zero at 00:00 UTC every day";
+}
+
+/** A symbol without live data (your own files): the DOM and Heatmap buttons show only when depth files make a replay book possible. */
+function syncSymbolFeatures() {
+  const info = meta?.symbols[els.symbol.value || state.symbol];
+  const live = info?.live !== false && info?.source !== "local";
+  $("dom-toggle").classList.toggle("hidden", !live && !info?.book);
+  $("hm-split").classList.toggle("hidden", !live && !info?.book);
+}
 
 function applyBubbleSettings() {
   bubbles.update({ mode: state.bf, strength: state.bs, min: state.bmin, max: state.bmax, text: state.btxt });
@@ -671,9 +698,10 @@ async function loadView(view?: { from: number; to: number }) {
     vwapLayer.setData(null);
     vwapKey = "";
     setLoadedKey(key);
+    loadFeedMarks(symbol, start, end);
     loadOverlays();
     profiles.setAfter(null);
-    if (!isLocal(symbol)) getAfterRange(symbol, end).then((a) => { if (token === viewToken && !replay) profiles.setAfter(a); }).catch(() => {});
+    loadAfter(symbol, end, token);
 
     if (view && view.to > view.from) {
       showWindow(view);
@@ -705,6 +733,31 @@ async function loadView(view?: { from: number; to: number }) {
 // ------------------------------------------------------------------ live
 const marks = new IncompleteMarks(chart);
 marks.timeToX = (t) => timeToX(t);
+// futures data marks (gaps, contract steps): shown in history and replay; a replay shows only what its clock has reached
+const feedMarks = new FeedMarkLayer(chart);
+feedMarks.timeToX = (t) => timeToX(t);
+feedMarks.until = () => (replay && !isLive(replay) ? (replay as Replay).now : Infinity);
+feedMarks.attach();
+let feedMarksKey = "";
+/** The market after the loaded range, for the untested-POC check. Futures: the server reads its files in turns, so ask again while it says `partial`. */
+function loadAfter(symbol: string, end: string, token: number, tries = 0) {
+  getAfterRange(symbol, end).then((a) => {
+    if (token !== viewToken || replay) return;
+    profiles.setAfter(a);
+    if (a.partial && tries < 60) setTimeout(() => loadAfter(symbol, end, token, tries + 1), 1000);
+  }).catch(() => {});
+}
+
+/** Fetch the marks of the loaded futures range (other symbols have none). */
+function loadFeedMarks(symbol: string, start: string, end: string) {
+  const key = `${symbol}|${start}|${end}`;
+  if (meta?.symbols[symbol]?.source !== "futures") { feedMarksKey = ""; feedMarks.set(null); return; }
+  if (key === feedMarksKey) return;
+  feedMarksKey = key;
+  getMarks(symbol, start, end)
+    .then((m) => { if (feedMarksKey === key) feedMarks.set(m); })
+    .catch(() => { if (feedMarksKey === key) feedMarks.set(null); });
+}
 const countdowns = [candleSeries, fpSeries].map((s) => {
   const c = new Countdown(s as unknown as ISeriesApi<SeriesType, Time>);
   (s as unknown as ISeriesApi<SeriesType, Time>).attachPrimitive(c);
@@ -725,6 +778,8 @@ function timeToX(t: number): number | null {
 
 async function startLive(view?: { from: number; to: number }) {
   const token = ++replayOpening;
+  feedMarks.set(null); // (futures marks never belong to a live chart)
+  feedMarksKey = "";
   ++viewToken;
   setPicking(false);
   replay?.close();
@@ -737,6 +792,7 @@ async function startLive(view?: { from: number; to: number }) {
   replayStarting = false;
   syncModeSwitch();
   const symbol = state.symbol = els.symbol.value || state.symbol;
+  useSessionFor(symbol);
   let start = "";
   try {
     showOverlay("Connecting to Binance...", null);
@@ -893,6 +949,8 @@ function tickLive() {
 
 /** The newest day whose archive is normally out (they appear around 07:00-08:30 UTC). */
 function lastArchiveDay() {
+  const last = meta?.symbols[els.symbol.value || state.symbol]?.last_day; // (futures: the newest day in the data folder)
+  if (last) return last;
   const now = Date.now() / 1000;
   return isoDay(Math.floor(now / 86400) * 86400 - (now % 86400 < 9 * 3600 ? 2 : 1) * 86400);
 }
@@ -943,7 +1001,7 @@ const drawings = new Drawings(chart, wrapEl, {
   money: (points, qty) => {
     const v = points * qty * (meta?.symbols[state.symbol]?.point_value ?? 1);
     const text = v.toLocaleString("en-US", { maximumFractionDigits: v >= 100 ? 0 : 2 });
-    return isLocal() ? `$${text}` : `${text} USDT`;
+    return fromFiles() ? `$${text}` : `${text} USDT`;
   },
 });
 drawings.fmt = (p) => p.toFixed(meta?.symbols[state.symbol]?.precision ?? 2);
@@ -959,21 +1017,59 @@ drawings.onChange = syncDrawBar;
 const ladder = new Ladder(els.domPanel);
 let domSymbol = "";
 
-/** Show the ladder when it is switched on and live mode runs (Binance has no free order book history). */
+/** The book a ladder in a replay shows (futures with depth files), for the replay it was made for. */
+let histBook: { feed: BookFeed; r: Replay; hmAt: number } | null = null;
+
+function closeHistBook() {
+  histBook?.feed.close();
+  histBook = null;
+}
+
+/** Where the ladder can run: live mode (Binance's book), or a replay of a symbol with depth files. */
+function domMode(): "live" | "replay" | null {
+  const r = replay;
+  if (!r || !r.engine) return null;
+  if (isLive(r)) return "live";
+  return meta?.symbols[state.symbol]?.book ? "replay" : null;
+}
+
+/** The replay moved: the book as of now, and the last price. */
+function stepBook(r: Replay) {
+  if (!histBook || histBook.r !== r) return;
+  histBook.feed.update(r.now);
+  stepHeat();
+  const e = r.engine, n = e.c.len;
+  ladder.setLast(n ? e.c.a[n - 1] : NaN);
+}
+
+/** The heatmap takes in every second the replay has played since last time (the book of each second, from the stored rows). */
+function stepHeat() {
+  const h = histBook;
+  if (!h || !heatmap.enabled) return;
+  const t = Math.floor(h.r.now) - 1;
+  if (t < h.hmAt || t - h.hmAt > 900) h.hmAt = t - 1; // (went back, or a long jump ahead: from here)
+  h.hmAt = h.feed.eachSecond(h.hmAt, t, (b, sec) => heatmap.push(b, sec));
+  heatmap.redraw();
+}
+
+/** Show the ladder when it is switched on and it can run (live mode, or a replay with depth files). */
 function syncDom() {
-  const r = replay, live = isLive(r) && !!r.engine;
-  els.domToggle.classList.toggle("off", !live); // (DOM and heatmap only exist in live mode)
-  $("hm-split").classList.toggle("off", !live);
-  els.domToggle.classList.toggle("active", state.dom && live);
-  els.domToggle.classList.toggle("unavailable", !live);
-  els.domToggle.title = live ? "Order book ladder (DOM): resting orders, trades and volume per price"
+  const r = replay, mode = domMode(), live = mode === "live", avail = mode !== null;
+  const hasBook = !!meta?.symbols[state.symbol]?.book;
+  els.domToggle.classList.toggle("off", !avail);
+  $("hm-split").classList.toggle("off", !avail);
+  els.domToggle.classList.toggle("active", state.dom && avail);
+  els.domToggle.classList.toggle("unavailable", !avail);
+  els.domToggle.title = avail ? "Order book ladder (DOM): resting orders, trades and volume per price"
+    : hasBook ? "Order book ladder (DOM): in a replay (press Replay and start somewhere)"
     : "Order book ladder (DOM): live mode only. Binance does not provide order book history for free.";
-  const on = state.dom && live;
+  const on = state.dom && avail;
   els.domPanel.classList.toggle("hidden", !on);
-  syncHeatmapButton(live);
+  syncHeatmapButton(avail);
   const m = meta?.symbols[state.symbol];
-  const hmOn = state.hm && live && !!m;
+  const hmOn = state.hm && avail && !!m;
   if (!on) ladder.detach();
+  if (!((on || hmOn) && mode === "replay") || (histBook && histBook.r !== r)) closeHistBook();
   if (!on && !hmOn) {
     heatmap.detach();
     if (isLive(r)) r.followBook(false);
@@ -981,10 +1077,25 @@ function syncDom() {
   }
   if (!m) return;
   const g = groupings(state.symbol, m.tick);
-  const book = r.followBook(true)!;
-  heatmap.enabled = hmOn;
-  heatmap.attach(book, g.def, book.dp); // (the same book: keeps what it has)
-  heatmap.redraw();
+  let book: OrderBook;
+  if (mode === "live") {
+    book = (r as Live).followBook(true)!;
+    heatmap.enabled = hmOn;
+    heatmap.attach(book, g.def, book.dp); // (the same book: keeps what it has)
+    heatmap.redraw();
+  } else {
+    const rp = r as Replay;
+    if (!histBook) {
+      const feed = new BookFeed(state.symbol, rp.engine.dp, rp.engine.dq);
+      feed.onLoaded = () => stepHeat();
+      histBook = { feed, r: rp, hmAt: Math.floor(rp.now) - 2 };
+    }
+    book = histBook.feed.book;
+    heatmap.enabled = hmOn;
+    heatmap.attach(book, g.def, book.dp, true); // (a new replay: a new book, so it starts empty)
+    heatmap.redraw();
+    stepBook(rp);
+  }
   if (!on) return;
   if (domSymbol !== state.symbol) {
     if (domSymbol) state.dg = undefined; // another symbol: its own default grouping
@@ -997,20 +1108,23 @@ function syncDom() {
   els.domWindow.value = String(state.dw);
   ladder.group = group;
   ladder.window = state.dw;
-  if (ladder.feed?.book !== book) ladder.attach({ book, engine: () => r.engine, tick: m.tick, precision: m.precision });
+  if (ladder.feed?.book !== book) ladder.attach({ book, engine: () => r!.engine, tick: m.tick, precision: m.precision });
 }
 
-// ------------------------------------------------------------------ liquidity heatmap (live only)
+// ------------------------------------------------------------------ liquidity heatmap (live, or a replay with depth files)
 const heatmap = new Heatmap(chart, {
   t: (x) => xToTime(x),
   x: (t) => timeToX(t),
   p: (y) => candleSeries.coordinateToPrice(y),
 });
 
-function syncHeatmapButton(live: boolean) {
-  els.hmToggle.classList.toggle("active", state.hm && live);
-  els.hmToggle.classList.toggle("unavailable", !live);
+function syncHeatmapButton(avail: boolean) {
+  const live = isLive(replay);
+  els.hmToggle.classList.toggle("active", state.hm && avail);
+  els.hmToggle.classList.toggle("unavailable", !avail);
   els.hmToggle.title = live ? "Liquidity heatmap (beta): resting orders over time, since live started"
+    : avail ? "Liquidity heatmap (beta): resting orders over time, from where the replay started"
+    : meta?.symbols[state.symbol]?.book ? "Liquidity heatmap (beta): in a replay (press Replay and start somewhere)"
     : "Liquidity heatmap (beta): live mode only. Binance does not provide order book history for free.";
   heatmap.liquidity = state.hlc;
   heatmap.top = state.htc;
@@ -1020,7 +1134,7 @@ function syncHeatmapButton(live: boolean) {
 
 function heatmapInfo() {
   const s = heatmap.stats();
-  $("hm-info").textContent = s.since === null ? "Not running (press Live)."
+  $("hm-info").textContent = s.since === null ? "Not running (press Live, or play a replay)."
     : `Since ${new Date(s.since * 1000).toISOString().slice(11, 16)} UTC, one column per ${s.period} s, ${(s.bytes / 1048576).toFixed(1)} MB.`;
 }
 
@@ -1134,6 +1248,7 @@ async function startReplay(t0: number, view?: { from: number; to: number }) {
         if (replay !== r || (r.playing && performance.now() - updateEnd < updateCost * 1.5)) return;
         const t = performance.now();
         advanceReplay();
+        stepBook(r);
         updateEnd = performance.now();
         updateCost = updateEnd - t;
       },
@@ -1149,6 +1264,7 @@ async function startReplay(t0: number, view?: { from: number; to: number }) {
     state.rp = t0;
     state.live = false;
     setLoadedKey(`${symbol}|${start}|${end}`);
+    loadFeedMarks(symbol, start, end);
     candleView = null;
     attachEngine(big);
     els.rpBar.classList.remove("hidden");
@@ -1185,6 +1301,7 @@ async function startReplay(t0: number, view?: { from: number; to: number }) {
 const REPLAY_CANCELLED = "Replay cancelled";
 
 async function prepareRecent(symbol: string, start: string, end: string, token: number): Promise<ReplayPlan | null> {
+  if (isFutures(symbol)) { await ensurePrepared(symbol, start, end); return null; } // (no live trades to add)
   const yesterday = isoDay(Math.floor(Date.now() / 86400000) * 86400 - 86400);
   if (end < yesterday || isLocal(symbol)) { await ensurePrepared(symbol, start, end); return null; }
   showOverlay("Connecting to Binance...", null);
@@ -1252,7 +1369,9 @@ async function loadReplayView(view?: { from: number; to: number }, fresh = false
       none ? emptyCandles() : getCandles(symbol, start, histEnd, tf, cvd),
       !state.vw ? null : none ? { t: [], vwap: [], sd: [], full_from: startS + (mode === "rolling" ? win : 0) } as VwapData
         : getVwap(symbol, start, histEnd, tf, mode, win),
-      state.vw && !none && mode === "rolling" ? rollingHistory(symbol, start, r, win) : null,
+      // (futures: a session that began before the base, 22:00/23:00 UTC the evening before, needs that part's sums too)
+      state.vw && !none && mode === "rolling" ? rollingHistory(symbol, start, r, win)
+        : state.vw && !none && mode === "session" && sessionDays() ? rollingHistory(symbol, start, r, r.engine.base - dayStartOf(r.engine.base - 1) + 1) : null,
     ]);
     if (token !== viewToken || replay !== r) return;
     const hist = c.t.length;
@@ -1507,7 +1626,7 @@ function currentMode(): Mode {
 }
 function syncModeSwitch() {
   const m = currentMode();
-  const local = isLocal(els.symbol.value || state.symbol);
+  const local = fromFiles(els.symbol.value || state.symbol);
   for (const b of document.querySelectorAll<HTMLButtonElement>("#mode-switch [data-mode]")) {
     b.classList.toggle("active", b.dataset.mode === m);
     b.dataset.title ??= b.title;
@@ -1519,7 +1638,7 @@ function syncModeSwitch() {
 function switchMode(target: Mode) {
   const m = currentMode(), r = replay;
   if (target === m) return;
-  if (target === "live" && isLocal(els.symbol.value || state.symbol)) return setStatus(`${els.symbol.value} ${LOCAL_ONLY}`, true);
+  if (target === "live" && fromFiles(els.symbol.value || state.symbol)) return setStatus(`${els.symbol.value} ${LOCAL_ONLY}`, true);
   if (target === "history") {
     if (m === "live") return exitReplay();                       // = Exit live
     if ((r && !isLive(r)) || replayStarting) {                   // a replay running or still opening: = Exit replay ...
@@ -1544,6 +1663,7 @@ function syncSource() {
   document.getElementById("source")!.textContent = isLive(replay)
     ? "Live · Binance USDT-M futures (fstream.binance.com), finished days from data.binance.vision"
     : isLocal() ? `Historical · ${state.symbol} from local files (${meta.symbols[state.symbol].folder ?? ""})`
+    : isFutures(state.symbol) ? `Historical · ${state.symbol} tick data from your own files${meta.symbols[state.symbol].last_day ? `, ${meta.symbols[state.symbol].first_day} to ${meta.symbols[state.symbol].last_day}` : ""}`
     : "Historical · Binance USDT-M futures (data.binance.vision)";
 }
 
@@ -1552,6 +1672,7 @@ function syncReplay() {
   syncModeSwitch();
   els.lvToggle.classList.toggle("active", isLive(replay));
   syncSource();
+  syncSymbolFeatures();
   const r = isLive(replay) ? null : (replay as Replay | null);
   els.rpToggle.classList.toggle("active", !!r || !els.rpBar.classList.contains("hidden"));
   for (const b of [els.rpReset, els.rpPlay, els.rpStep]) b.disabled = !r || (b !== els.rpReset && r.ended && !r.playing);
@@ -1623,6 +1744,7 @@ function togglePane(id: PaneId) {
   state.panes = PANE_IDS.filter((p) => on.has(p)); // keep a fixed top-to-bottom order
   const w = currentWindow();
   panes.setPanes(state.panes as PaneId[]);
+  feedMarks.attach();
   if (isLive(replay)) marks.attach();
   syncControls();
   if (w) showWindow(w);
@@ -1764,9 +1886,9 @@ function fillSymbols() {
  * shown (`force`: always), the dates go to the newest day its file names say. */
 function syncLocalDates(force = false) {
   const s = meta.symbols[els.symbol.value];
-  const local = s?.source === "local";
+  const local = s?.source === "local", own = local || s?.source === "futures";
   els.start.max = els.end.max = local ? new Date().toISOString().slice(0, 10) : yesterdayUtc();
-  if (local && s.last_day && (force || els.end.value > s.last_day || (s.first_day && els.start.value < s.first_day))) {
+  if (own && s.last_day && (force || els.end.value > s.last_day || els.end.value < els.start.value || (s.first_day && els.start.value < s.first_day))) {
     els.start.value = els.end.value = s.last_day;
   } else if (!local && els.end.value > yesterdayUtc()) {
     els.end.value = yesterdayUtc();
@@ -1788,9 +1910,11 @@ async function init() {
   buildPaneToggles();
 
   const fromUrl = readUrl();
-  const y = yesterdayUtc();
+  const symbol0 = fromUrl.symbol && meta.symbols[fromUrl.symbol] ? fromUrl.symbol : "BTCUSDT";
+  useSessionFor(symbol0);
+  const y = meta.symbols[symbol0].last_day ?? yesterdayUtc();
   state = {
-    symbol: fromUrl.symbol && meta.symbols[fromUrl.symbol] ? fromUrl.symbol : "BTCUSDT",
+    symbol: symbol0,
     start: fromUrl.start ?? y,
     end: fromUrl.end ?? fromUrl.start ?? y,
     tf: fromUrl.tf && meta.timeframes.includes(fromUrl.tf) ? fromUrl.tf : "1m",
@@ -1830,7 +1954,7 @@ async function init() {
     dg: fromUrl.dg,
     dw: fromUrl.dw ?? 300,
   };
-  if (isLocal()) { state.live = false; fromUrl.live = undefined; }
+  if (fromFiles()) { state.live = false; fromUrl.live = undefined; }
   for (let d = 0; d <= 30; d++) els.lvDays.add(new Option(d === 0 ? "today only" : `${d} day${d > 1 ? "s" : ""}`, String(d)));
   for (const x of SPEEDS.includes(state.rs) ? SPEEDS : [...SPEEDS, state.rs].sort((m, n) => m - n)) {
     els.rpSpeed.add(new Option(x === 1 ? "1x (real time)" : `${x}x`, String(x)));
@@ -1848,22 +1972,25 @@ async function init() {
   drawings.setCarrier(state.fp ? fpSeries : candleSeries); // (drawings on top of the candles shown)
   els.start.max = els.end.max = isLocal() ? new Date().toISOString().slice(0, 10) : y;
   panes.setPanes(state.panes as PaneId[]);
+  feedMarks.attach();
   syncControls();
   syncModeSwitch();
 
   // while live, another symbol switches right away (history waits for Load, as the dates may change too)
   els.symbol.onchange = () => {
-    if (isLocal(els.symbol.value)) {
-      // local data has no live mode: leave it, and go to the days its files are named after
+    if (fromFiles(els.symbol.value)) {
+      // files have no live mode: leave it, and go to the days they cover
       if (isLive(replay)) { beforeReplay = null; exitReplay(false); }
       state.live = false;
       syncLocalDates();
       syncModeSwitch();
+      syncSymbolFeatures();
       return;
     }
     syncLocalDates();
     syncModeSwitch();
-    if (isLive(replay)) { state.symbol = els.symbol.value; els.symbol.blur(); startLive(); }
+    syncSymbolFeatures();
+    if (isLive(replay)) { state.symbol = els.symbol.value; useSessionFor(state.symbol); els.symbol.blur(); startLive(); }
   };
   const localDialog = initLocalDialog({
     symbols: () => meta.symbols,
@@ -1875,6 +2002,7 @@ async function init() {
       if (!symbols[state.symbol]) setStatus(`${state.symbol} was removed. Pick a symbol and press Load.`);
       syncLocalDates(!!select);
       syncModeSwitch();
+      syncSymbolFeatures();
     },
   });
   $("local-btn").onclick = () => { $("local-btn").blur(); localDialog.open(); };
@@ -1882,6 +2010,7 @@ async function init() {
     if (isLive(replay) || state.live) {
       // in live mode Load restarts live with the chosen symbol and days back
       state.symbol = els.symbol.value;
+      useSessionFor(state.symbol);
       const today = Math.floor(Date.now() / 86400000) * 86400;
       state.ld = Math.max(0, Math.round((today - Date.parse(els.start.value + "T00:00:00Z") / 1000) / 86400));
       startLive();
@@ -1895,6 +2024,7 @@ async function init() {
       exitReplay(false);
     }
     state.symbol = symbol;
+    useSessionFor(symbol);
     state.start = start;
     state.end = isLocal(symbol) || end <= lastArchiveDay() ? end : lastArchiveDay(); // (a replay of today: history ends with the newest archive)
     if (state.start > state.end) state.start = state.end;
@@ -2109,9 +2239,11 @@ async function init() {
   els.maToggle.onclick = () => { els.maToggle.blur(); state.mao = !state.mao; syncMa(); redrawMa(); saveUrl(); };
   els.domToggle.onclick = () => {
     els.domToggle.blur();
-    if (!isLive(replay)) {
-      // (history / replay: nothing to show; the setting stays as it is for the next time live runs)
-      setStatus("The order book ladder works in live mode only: Binance does not provide order book history for free. Press Live to see it.");
+    if (!domMode()) {
+      // (nothing to show: the setting stays as it is for the next time it can run)
+      setStatus(meta?.symbols[state.symbol]?.book
+        ? "The order book ladder works in a replay: press Replay and start somewhere."
+        : "The order book ladder works in live mode only: Binance does not provide order book history for free. Press Live to see it.");
       return;
     }
     state.dom = !state.dom;
@@ -2120,8 +2252,10 @@ async function init() {
   };
   els.hmToggle.onclick = () => {
     els.hmToggle.blur();
-    if (!isLive(replay)) {
-      setStatus("The liquidity heatmap (beta) works in live mode only: Binance does not provide order book history for free. Press Live to see it.");
+    if (!domMode()) {
+      setStatus(meta?.symbols[state.symbol]?.book
+        ? "The liquidity heatmap (beta) works in a replay: press Replay and start somewhere."
+        : "The liquidity heatmap (beta) works in live mode only: Binance does not provide order book history for free. Press Live to see it.");
       return;
     }
     state.hm = !state.hm;
@@ -2129,7 +2263,7 @@ async function init() {
     saveUrl();
   };
   for (const [el, k] of [[els.hmLc, "hlc"], [els.hmTc, "htc"]] as const) {
-    el.oninput = () => { state[k] = Number(el.value); syncHeatmapButton(isLive(replay) && !!replay?.engine); heatmap.redraw(); };
+    el.oninput = () => { state[k] = Number(el.value); syncHeatmapButton(domMode() !== null); heatmap.redraw(); };
     el.onchange = () => saveUrl();
   }
   document.querySelector<HTMLButtonElement>('[data-pop="hm-pop"]')!.addEventListener("click", heatmapInfo);

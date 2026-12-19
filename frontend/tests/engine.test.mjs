@@ -6,6 +6,7 @@
  * 3) playing in small, random steps must equal playing in one go
  */
 import { CandleView, Engine, FeedCursor, VwapView, decodeFeed, emptyCandles, mergeProfiles } from "../src/engine.ts";
+import { sessionDays, setSessionDays } from "../src/session.ts";
 
 const PORT = process.argv[2] ?? "8765";
 const DAY = 86400;
@@ -61,7 +62,7 @@ async function history(symbol, start, histEnd, tf, cvd, mode, window, pRef) {
   const v = none ? { t: [], vwap: [], sd: [], full_from: ts(start) + (mode === "rolling" ? window : 0) }
     : await json("vwap", { symbol, start, end: histEnd, tf, mode, window });
   let sums = null;
-  if (!none && mode === "rolling") {
+  if (!none && (mode === "rolling" || (sessionDays() && mode === "session"))) { // (a session that began before the base needs its first part too)
     const parts = [];
     for (let d = ts(start); d <= ts(histEnd); d += DAY) {
       const a = new Float64Array(await (await api("vwap_seconds", { symbol, day: iso(d), ref: pRef })).arrayBuffer());
@@ -170,15 +171,21 @@ function snapshot(e, tick) {
   return JSON.stringify(out);
 }
 
+// Futures symbols are tested when the server offers them (ONLY=NQ,MNQ or ONLY=BTCUSDT to pick; needs those days' data).
+const SYMBOLS = (await json("symbols", {})).symbols;
 const CASES = [
   ["BTCUSDT", "2025-10-10", "2025-10-10", 0.1], ["BTCUSDT", "2025-10-08", "2025-10-10", 0.1],
   ["BTCUSDT", "2025-10-11", "2025-10-11", 0.1], ["ETHUSDT", "2025-10-10", "2025-10-10", 0.01],
   ["SOLUSDT", "2025-10-10", "2025-10-10", 0.01],
-];
+  // summer (22:00Z session start), winter (23:00Z), a Sunday evening that starts Monday's session, and an empty Saturday
+  ["NQ", "2026-07-13", "2026-07-14", 0.25], ["NQ", "2026-12-01", "2026-12-02", 0.25], ["MNQ", "2026-11-29", "2026-11-30", 0.25],
+  ["NQ", "2026-11-27", "2026-11-28", 0.25],
+].filter(([sym]) => sym in SYMBOLS && (!process.env.ONLY || process.env.ONLY.split(",").includes(sym)));
 let seed = 7;
 const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
 
 for (const [symbol, start, end, tick] of CASES) {
+  setSessionDays(SYMBOLS[symbol].session === "et18"); // (futures: days are trading sessions, as in the app)
   const info = await json("feed_info", { symbol, start, end });
   const base = ts(end);
   const chunks = await loadChunks(symbol, start, end, base, base + DAY, info);

@@ -17,3 +17,6 @@ frontend/.vite/
 *.log
 .DS_Store
 Thumbs.db
+
+# Per-user path to your own futures tick files (see README)
+data_root.txt

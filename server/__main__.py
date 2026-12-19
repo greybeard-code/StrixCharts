@@ -82,6 +82,13 @@ def main() -> None:
     if freed:
         print(f"  Freed {freed / 1e6:.0f} MB of downloads that were already converted.")
 
+    if config.FUTURES_ROOT is None:
+        print("  Futures (NQ, MNQ): off. Set STRIX_DATA_ROOT, or put the folder of your tick Parquet files in data_root.txt.")
+    elif not config.FUTURES_ROOT.is_dir():
+        print(f"  Futures (NQ, MNQ): off, the folder {config.FUTURES_ROOT} was not found.")
+    else:
+        print(f"  Futures (NQ, MNQ): reading tick files from {config.FUTURES_ROOT} (read only).")
+
     print(f"\n  StrixCharts {config.VERSION} is running at {url}\n  Keep this window open. Close it to stop the app.\n")
     logging.getLogger("asyncio").addFilter(QuietDisconnects())
     uvicorn.run("server.app:app", host=config.HOST, port=port, log_level="warning")
